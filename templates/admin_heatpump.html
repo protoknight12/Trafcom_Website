@@ -668,6 +668,18 @@
     startPoll(loadCost, 60000);
 
     document.getElementById('hoursSel').addEventListener('change', function () { hpZoom = null; hpZoomer.set(false); drawChart(); });
+    // a new width (window resized, side pane opened) redraws the chart, otherwise it stays stretched and the hover misses
+    (function () {
+        var cv = document.getElementById('chart'), lastW = cv.clientWidth, timer = null;
+        if (!window.ResizeObserver) return;
+        new ResizeObserver(function () {
+            var w = cv.clientWidth;
+            if (!w || w === lastW) return;              // hidden tab (0) or only the height changed
+            lastW = w;
+            clearTimeout(timer);
+            timer = setTimeout(function () { if (!ChartZoom.busy()) drawChart(); }, 250);
+        }).observe(cv);
+    })();
     // central supply = the relay of the pump's meter
     var relayBtn = document.getElementById('hpRelay'), relayMsg = document.getElementById('hpRelayMsg'), relayOn = null;
     function showRelay(j) {
