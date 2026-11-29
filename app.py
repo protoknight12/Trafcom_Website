@@ -25476,8 +25476,14 @@ def _heatpump_conv_restart(creds, host_port, auto=False):
                 err = 'конверторът не върна бисквитка за вход'
             else:
                 try:
+                    # reset.cgi alone only shows a confirmation form; its "Reset" button submits
+                    # reset.cgi?back=Reset&reset=ture (sic - the device's own spelling), which reboots it
                     page, _ = _heatpump_conv_http(host, '/cgi/reset.cgi', cookie)
-                    err = 'конверторът отказа рестарта (входът не важи)' if bad in page else None
+                    if bad in page:
+                        err = 'конверторът отказа рестарта (входът не важи)'
+                    else:
+                        page, _ = _heatpump_conv_http(host, '/cgi/reset.cgi?back=Reset&reset=ture', cookie)
+                        err = 'конверторът отказа рестарта (входът не важи)' if bad in page else None
                 except Exception:
                     err = None               # rebooting before it answered
         _heatpump_conv.update(last=time.time(), ok=err is None, error=err, auto=auto)

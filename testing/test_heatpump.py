@@ -373,6 +373,8 @@ def conv(client, monkeypatch):
             return '<frameset>', 'ICPlusCookie=abc'
         if cookie != 'ICPlusCookie=abc':
             return 'Error Invalid User name or Password', cookie
+        if path == '/cgi/reset.cgi':                              # the confirmation form only
+            return '<FORM ACTION="/cgi/reset.cgi"><input name="reset" value="ture">', cookie
         if state['reset_raises']:
             raise ConnectionResetError()
         return 'ok', cookie
@@ -407,8 +409,8 @@ def test_converter_settings_and_manual_restart(conv):
         assert appmod._heatpump_conv_creds() == ('adm', 's3cret') and appmod._heatpump_conv_cfg()['conv_attempts'] == 2
     state['reset_raises'] = True                                  # the device reboots before it answers
     c.post('/admin/heatpump/converter/restart')
-    assert [p.split('?')[0] for _, p in calls] == ['/cgi/login.cgi', '/cgi/reset.cgi'] and calls[0][0] == '10.0.0.5'
-    assert state['cookies'] == [None, 'ICPlusCookie=abc']        # the login cookie goes with the reset
+    assert [p for _, p in calls][1:] == ['/cgi/reset.cgi', '/cgi/reset.cgi?back=Reset&reset=ture'] and calls[0][0] == '10.0.0.5'
+    assert state['cookies'] == [None, 'ICPlusCookie=abc', 'ICPlusCookie=abc']   # the login cookie goes with the reset
     assert appmod._heatpump_conv['ok'] is True
     state['login_page'] = 'bad'
     c.post('/admin/heatpump/converter/restart')
@@ -440,17 +442,17 @@ def test_converter_watchdog_rules(conv):
     assert calls == []
     appmod._heatpump_relay_cache['is_on'] = None
     wd(out, now)
-    assert len(calls) == 2 and appmod._heatpump_conv['auto'] is True and appmod._heatpump_conv['tries'] == 1
+    assert len(calls) == 3 and appmod._heatpump_conv['auto'] is True and appmod._heatpump_conv['tries'] == 1
     wd(out, now + 300)                                           # inside the 10 min spacing
-    assert len(calls) == 2
+    assert len(calls) == 3
     wd(out, now + 700)                                           # attempt 2
-    assert len(calls) == 4
+    assert len(calls) == 6
     wd(out, now + 2000)                                          # attempts used up for this outage
-    assert len(calls) == 4
+    assert len(calls) == 6
     wd(now + 2500, now + 2700)                                   # new outage, but only 200 s long
-    assert len(calls) == 4
+    assert len(calls) == 6
     wd(now + 2500, now + 2900)                                   # new outage, 400 s: counts again
-    assert len(calls) == 6 and appmod._heatpump_conv['tries'] == 1
+    assert len(calls) == 9 and appmod._heatpump_conv['tries'] == 1
     c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': '', **CFG})
     wd(now + 9000, now + 20000)                                  # switched off
-    assert len(calls) == 6
+    assert len(calls) == 9
