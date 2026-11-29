@@ -23967,7 +23967,7 @@ def _readings_cleanup(keep_days=None, now=None):
         return 0
     cutoff = int((time.time() if now is None else now) - days * 86400)
     deleted = 0
-    for model in (ShellyReadingLog, SolisReadingLog, TemperatureReading, ConvectorLog, HeatPumpReading):
+    for model in (ShellyReadingLog, SolisReadingLog, TemperatureReading, ConvectorLog, HeatPumpReading, ServerHealthReading):
         for _ in range(READINGS_CLEANUP_MAX_BATCHES):
             ids = [i for (i,) in db.session.query(model.id).filter(model.ts < cutoff).order_by(model.id).limit(READINGS_CLEANUP_BATCH)]
             if not ids:
@@ -24082,6 +24082,165 @@ def _server_room_id():
     return room.id if room else None
 
 
+# ----- server health: one sample every SERVER_HEALTH_INTERVAL, kept whole in ServerHealthReading -----
+
+class ServerHealthReading(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    ts = db.Column(db.Integer, nullable=False, index=True)       # unix seconds, like ShellyReadingLog
+    data_json = db.Column(db.Text, nullable=False)
+
+
+SERVER_HEALTH_INTERVAL = 300
+SERVER_PROC = '/proc'
+SERVER_CPU_TEMPS = '/sys/class/hwmon/hwmon*'
+# Fan, PSU, inlet temperature and the hardware event log exist only in the BMC: each argv needs its own sudoers line.
+SERVER_SDR_CMD = ['sudo', '-n', '/usr/bin/ipmitool', 'sdr', 'elist']
+SERVER_SEL_CMD = ['sudo', '-n', '/usr/bin/ipmitool', 'sel', 'elist']
+SERVER_SEL_KEEP = 30
+_server_health = {'last': 0.0, 'cpu': None, 'net': None, 'refused': {}}
+
+
+def _server_ipmi_lines(cmd):
+    """Output lines of an allowed ipmitool command; [] when missing / refused (then not retried for an hour)."""
+    key = cmd[-2]
+    if time.time() - _server_health['refused'].get(key, 0.0) < 3600:
+        return []
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if out.returncode == 0:
+            return [x for x in out.stdout.splitlines() if x.strip()]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _server_health['refused'][key] = time.time()
+    return []
+
+
+def _server_proc(name):
+    try:
+        with open(f'{SERVER_PROC}/{name}') as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def _server_health_read():
+    """Everything known about the machine right now; a source that is missing just leaves its keys out.
+    CPU load and network rate are averages since the previous call."""
+    d, now = {}, time.time()
+    stat = _server_proc('stat')
+    if stat:
+        t = [int(x) for x in stat[0].split()[1:9]]
+        cur, prev = (sum(t), t[3] + t[4]), _server_health['cpu']       # (all ticks, idle + iowait)
+        _server_health['cpu'] = cur
+        if prev and cur[0] > prev[0]:
+            d['cpu'] = round(100 * (1 - (cur[1] - prev[1]) / (cur[0] - prev[0])), 1)
+    load = _server_proc('loadavg')
+    if load:
+        d['load'] = [float(x) for x in load[0].split()[:3]]
+    mem = {k: int(v.split()[0]) for k, v in (x.split(':', 1) for x in _server_proc('meminfo'))}
+    if mem.get('MemTotal'):
+        d['mem'] = round(100 * (1 - mem.get('MemAvailable', 0) / mem['MemTotal']), 1)
+        d['mem_gb'] = round(mem['MemTotal'] / 1048576, 1)
+    if mem.get('SwapTotal'):
+        d['swap'] = round(100 * (1 - mem.get('SwapFree', 0) / mem['SwapTotal']), 1)
+    up = _server_proc('uptime')
+    if up:
+        d['uptime'] = int(float(up[0].split()[0]))
+    net = _server_proc('net/dev')[2:]
+    if net:
+        rows = [x.split(':', 1) for x in net]
+        cur = (now, sum(int(v.split()[0]) for n, v in rows if n.strip() != 'lo'), sum(int(v.split()[8]) for n, v in rows if n.strip() != 'lo'))
+        prev = _server_health['net']
+        _server_health['net'] = cur
+        if prev and cur[0] > prev[0] and cur[1] >= prev[1] and cur[2] >= prev[2]:
+            d['net_rx'], d['net_tx'] = (round((cur[i] - prev[i]) / (cur[0] - prev[0])) for i in (1, 2))
+    if os.path.isdir(SERVER_PROC):
+        usage = shutil.disk_usage('/')
+        d['disk'] = round(100 * usage.used / usage.total, 1)
+        d['disk_free_gb'] = round(usage.free / 1e9, 1)
+    temps = []
+    for hw in sorted(glob.glob(SERVER_CPU_TEMPS)):
+        try:
+            with open(f'{hw}/name') as f:
+                if f.read().strip() != 'coretemp':
+                    continue
+            with open(f'{hw}/temp1_input') as f:                    # temp1 = the whole package
+                temps.append(int(f.read()) / 1000)
+        except (OSError, ValueError):
+            continue
+    if temps:
+        d['cpu_temps'], d['cpu_temp'] = temps, max(temps)
+    sensors = []                                                  # [name, status, reading]
+    for line in _server_ipmi_lines(SERVER_SDR_CMD):
+        p = [x.strip() for x in line.split('|')]
+        if len(p) == 5 and p[2] != 'ns':                          # 'ns' = nothing to read (empty slot)
+            sensors.append([p[0], p[2], p[4]])
+    if sensors:
+        d['sensors'] = sensors
+        d['problems'] = [f'{n}: {r}' for n, st, r in sensors if st != 'ok']
+        number = lambda r: float(r.split()[0])
+        inlet = [number(r) for n, _, r in sensors if 'inlet' in n.lower() and 'degrees' in r]
+        fans = [number(r) for n, _, r in sensors if n.lower().startswith('fan') and 'percent' in r]
+        if inlet:
+            d['inlet'] = inlet[0]
+        if fans:
+            d['fan'] = max(fans)
+    sel = _server_ipmi_lines(SERVER_SEL_CMD)
+    if sel:
+        d['sel'] = [[x.strip() for x in line.split('|')] for line in sel[-SERVER_SEL_KEEP:]]
+    power = _server_power()
+    if power['online']:
+        d['power'] = power['power']
+    return d
+
+
+def _server_health_tick(now_ts):
+    """Called by the Shelly poller; no commit (the caller's tick commits).
+    ponytail: a slow `sdr elist` delays that tick by some seconds once in 5 min; own thread if the meters' log suffers."""
+    if now_ts - _server_health['last'] < SERVER_HEALTH_INTERVAL:
+        return
+    _server_health['last'] = now_ts
+    try:
+        data = _server_health_read()
+    except (OSError, ValueError, IndexError):                     # an unexpected format must not cost the meters their rows
+        _poller_failed('server-health')
+        return
+    if data:
+        db.session.add(ServerHealthReading(ts=now_ts, data_json=json.dumps(data)))
+
+
+def _server_health_report(since, until):
+    """energy-report for 'server-health': load / memory / disk / temperatures / fans over the window, no cost."""
+    rows = db.session.query(ServerHealthReading.ts, ServerHealthReading.data_json).filter(
+        ServerHealthReading.ts >= since, ServerHealthReading.ts <= until).order_by(ServerHealthReading.ts).all()
+    series = {k: [] for k in ('cpu', 'mem', 'disk', 'temp', 'inlet', 'fan')}
+    for r in rows[::max(1, len(rows) // 600)]:
+        d = json.loads(r.data_json)
+        for k in series:
+            series[k].append([r.ts, d.get('cpu_temp' if k == 'temp' else k)])
+    return jsonify(series=series, since=since, until=until, priced=True, cost=None, cards=[], **_cost_notice())
+
+
+def _server_log_sections(limit):
+    q = ServerHealthReading.query
+    rows = q.order_by(ServerHealthReading.ts.desc()).limit(limit).all()
+    parsed = [(r.ts, json.loads(r.data_json)) for r in rows]
+    table = [[_log_time(ts), _num(d.get('power'), 0, ' W'), _num(d.get('cpu'), 1, ' %'), ' / '.join(str(x) for x in d.get('load', [])) or '—',
+              _num(d.get('mem'), 1, ' %'), _num(d.get('swap'), 1, ' %'), _num(d.get('disk'), 1, ' %'),
+              ' / '.join(f'{x:g} °C' for x in d.get('cpu_temps', [])) or '—', _num(d.get('inlet'), 0, ' °C'), _num(d.get('fan'), 0, ' %'),
+              _num(None if d.get('net_rx') is None else d['net_rx'] / 1024, 1) + ' / ' + _num(None if d.get('net_tx') is None else d['net_tx'] / 1024, 1),
+              _num(None if d.get('uptime') is None else d['uptime'] / 86400, 1, ' дни'), '; '.join(d.get('problems', [])) or '—'] for ts, d in parsed]
+    last = parsed[0][1] if parsed else {}
+    sensors = sorted(last.get('sensors', []), key=lambda s: s[1] == 'ok')       # problems first
+    return [
+        {'title': 'Състояние на сървъра (на всеки 5 мин)', 'rows': table, 'total': q.count(),
+         'head': ['Време', 'Мощност', 'CPU', 'Load 1/5/15', 'RAM', 'Swap', 'Диск /', 'CPU °C', 'Вход °C', 'Вентилатори', 'Мрежа ↓/↑ KB/s', 'Работи от', 'Проблеми']},
+        {'title': 'Хардуерни сензори (последно четене)', 'rows': sensors, 'total': len(sensors), 'head': ['Сензор', 'Статус', 'Стойност']},
+        {'title': 'Хардуерен журнал на iLO (SEL)', 'rows': last.get('sel', [])[::-1], 'total': len(last.get('sel', [])),
+         'head': ['№', 'Дата', 'Час', 'Източник', 'Събитие', 'Състояние']},
+    ]
+
+
 @app.route('/admin/server-power/data')
 @role_required('admin')
 @limiter.exempt  # polled by the server's log page
@@ -24121,6 +24280,7 @@ def _shelly_history_poll_tick():
     server = _server_power()
     if server['online']:
         db.session.add(ShellyReadingLog(host=SERVER_POWER_KEY, ts=now_ts, total_power=server['power'], channels_json='[]'))
+    _server_health_tick(now_ts)
     db.session.commit()
 
 
@@ -24859,6 +25019,8 @@ def admin_energy_report():
         return jsonify(error=window)
     since, until = window
     key = request.args.get('key', '')
+    if key == 'server-health':
+        return _server_health_report(since, until)
     if key.startswith('sensor:'):
         return _sensor_report(key[7:], since, until)
     if key.startswith('battery:'):
@@ -25004,8 +25166,9 @@ def admin_device_log():
     elif kind == 'heatpump':
         title, sections = 'Термопомпа', [_heatpump_log_section(limit)]
     elif kind == 'server':
-        title, sections = 'Сървър', [_shelly_log_section('Сървър', SERVER_POWER_KEY, limit)]
-        energy_devices.append({'key': SERVER_POWER_KEY, 'name': title})
+        title, sections = 'Сървър', _server_log_sections(limit) + [_shelly_log_section('Консумация (всяка минута)', SERVER_POWER_KEY, limit)]
+        energy_devices += [{'key': 'server-health', 'name': title, 'title': 'Натоварване и температури'},
+                           {'key': SERVER_POWER_KEY, 'name': title}]
     else:
         abort(404)
     return render_template('admin_device_log.html', title=title, sections=sections, limit=limit, limits=DEVICE_LOG_LIMITS,

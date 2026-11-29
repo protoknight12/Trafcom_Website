@@ -492,6 +492,22 @@
     </section>
     {% endif %}
 
+    {% if not focus_host %}
+    <section class="admin-card" id="serverCard">
+        <div class="meter-header">
+            <strong style="font-size: 1.1rem;">Сървър</strong>
+            <a href="{{ url_for('admin_device_log', kind='server') }}" data-frame class="text-small">Наблюдение и лог</a>
+        </div>
+        <div class="total-row">
+            <span class="total-power" id="serverPower">—</span>
+            <span class="total-unit">W</span>
+            <span class="total-unit" id="serverSource"></span>
+        </div>
+        <p class="text-muted text-small">Не се добавя към общата консумация: вече е в измервателя на линията, която го захранва.</p>
+        <div data-energy-panel data-key="server" data-url="{{ url_for('admin_energy_report') }}"></div>
+    </section>
+    {% endif %}
+
     {% if not devices and not modbus_devices %}
     <section class="admin-card">
         <p class="no-data text-center">Няма добавени машини. Добавете първата от формата по-горе.</p>
@@ -555,9 +571,22 @@
 
 </main>
 
-{% if devices or modbus_devices %}
 <script src="{{ url_for('static', filename='js/energy_panel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/poll.js') }}"></script>
+{% if not focus_host %}
+<script>
+    (function () {
+        function pollServer() {
+            return fetch("{{ url_for('admin_server_power_data') }}").then(function (r) { return r.json(); }).then(function (s) {
+                document.getElementById('serverPower').textContent = s.online ? s.power : '—';
+                document.getElementById('serverSource').textContent = s.online ? s.label : 'няма данни';
+            }).catch(function () {});
+        }
+        pollServer(); startPoll(pollServer, 5000);
+    })();
+</script>
+{% endif %}
+{% if devices or modbus_devices %}
 <script>
     // Poll the server-side feed; the meters themselves are never contacted
     // from the browser (they're LAN-only and have no auth). Interval is
