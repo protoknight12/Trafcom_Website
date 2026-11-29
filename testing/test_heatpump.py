@@ -359,17 +359,23 @@ def conv(client, monkeypatch):
     from cryptography.fernet import Fernet
     monkeypatch.setenv('NETWORK_API_ENCRYPTION_KEY', Fernet.generate_key().decode())
     calls = []
-    state = {'login_page': 'ok', 'reset_raises': False, 'down': False}
+    state = {'login_page': 'ok', 'reset_raises': False, 'down': False, 'cookies': []}
 
-    def fake_http(host, path):
+    def fake_http(host, path, cookie=None):
+        """Like the real TX1022: the login sets ICPlusCookie, reset.cgi without it says "Invalid User name or Password"."""
         calls.append((host, path))
+        state['cookies'].append(cookie)
         if state['down']:
             raise OSError('timed out')
         if path.startswith('/cgi/login.cgi'):
-            return 'Invalid User name or Password' if state['login_page'] == 'bad' else '<frameset>'
+            if state['login_page'] == 'bad':
+                return 'Invalid User name or Password', cookie
+            return '<frameset>', 'ICPlusCookie=abc'
+        if cookie != 'ICPlusCookie=abc':
+            return 'Error Invalid User name or Password', cookie
         if state['reset_raises']:
             raise ConnectionResetError()
-        return 'ok'
+        return 'ok', cookie
     monkeypatch.setattr(appmod, '_heatpump_conv_http', fake_http)
     monkeypatch.setitem(appmod._heatpump_conv, 'last', None)
     monkeypatch.setitem(appmod._heatpump_restart, 'running', False)
@@ -402,6 +408,7 @@ def test_converter_settings_and_manual_restart(conv):
     state['reset_raises'] = True                                  # the device reboots before it answers
     c.post('/admin/heatpump/converter/restart')
     assert [p.split('?')[0] for _, p in calls] == ['/cgi/login.cgi', '/cgi/reset.cgi'] and calls[0][0] == '10.0.0.5'
+    assert state['cookies'] == [None, 'ICPlusCookie=abc']        # the login cookie goes with the reset
     assert appmod._heatpump_conv['ok'] is True
     state['login_page'] = 'bad'
     c.post('/admin/heatpump/converter/restart')

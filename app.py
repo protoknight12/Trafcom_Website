@@ -25444,9 +25444,13 @@ def _heatpump_conv_creds():
     return (user, pw) if user and pw else None
 
 
-def _heatpump_conv_http(host, path):
-    with urllib.request.urlopen(f'http://{host}{path}', timeout=5) as r:
-        return r.read(8192).decode('latin-1', 'replace')
+def _heatpump_conv_http(host, path, cookie=None):
+    """(page text, cookie to send next). The converter keeps the login in a cookie (ICPlusCookie) set by
+    /cgi/login.cgi - without it every later page answers "Invalid User name or Password"."""
+    req = urllib.request.Request(f'http://{host}{path}', headers={'Cookie': cookie} if cookie else {})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        got = '; '.join(c.split(';', 1)[0].strip() for c in r.headers.get_all('Set-Cookie') or [])
+        return r.read(8192).decode('latin-1', 'replace'), got or cookie
 
 
 def _heatpump_conv_restart(creds, host_port, auto=False):
@@ -25460,19 +25464,22 @@ def _heatpump_conv_restart(creds, host_port, auto=False):
         return 'рестартът на конвертора вече тече'
     try:
         user, pw = creds
+        bad = 'Invalid User name or Password'
         try:
-            page = _heatpump_conv_http(host, '/cgi/login.cgi?' + urllib.parse.urlencode({'Username': user, 'Password': pw}))
+            page, cookie = _heatpump_conv_http(host, '/cgi/login.cgi?' + urllib.parse.urlencode({'Username': user, 'Password': pw}))
         except Exception:
             err = 'конверторът не отговаря на уеб страницата си'
         else:
-            if 'Invalid User name or Password' in page:
+            if bad in page:
                 err = 'конверторът не прие потребителя или паролата'
+            elif not cookie:
+                err = 'конверторът не върна бисквитка за вход'
             else:
                 try:
-                    _heatpump_conv_http(host, '/cgi/reset.cgi')
+                    page, _ = _heatpump_conv_http(host, '/cgi/reset.cgi', cookie)
+                    err = 'конверторът отказа рестарта (входът не важи)' if bad in page else None
                 except Exception:
-                    pass                     # rebooting before it answered
-                err = None
+                    err = None               # rebooting before it answered
         _heatpump_conv.update(last=time.time(), ok=err is None, error=err, auto=auto)
         return err
     finally:
