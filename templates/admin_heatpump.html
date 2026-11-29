@@ -359,6 +359,9 @@
         'Temp. EQ_Eintritt': 'Източник вход', 'Temp. EQ_Austritt': 'Източник изход', 'Temp. Sauggas': 'Сауг газ', 'Temp. Heissgas': 'Горещ газ',
         'Temp. Verdampfung': 'Изпарение', 'Temp. Kondensation': 'Кондензация'};
     var HP_DEFAULT_ON = ['Temp. Aussen', 'Temp. Vorlauf', 'Temp. Ruecklauf', 'Temp. Brauchwasser'];
+    // on/off lanes under the chart (pumps, compressor) - off by default, switched on from the legend
+    var LANE_COLORS = {'Verdichter': '#ef4444', 'Heizkreispumpe': '#4aa3ff', 'EQ Pumpe (Ventilator)': '#a78bfa', 'Zirkulationspumpe WW': '#3ccf91'};
+    var LANE_NAMES = {'Verdichter': 'Компресор', 'Heizkreispumpe': 'Помпа отопл. кръг', 'EQ Pumpe (Ventilator)': 'Помпа/вентилатор източник', 'Zirkulationspumpe WW': 'Циркулационна помпа БГВ'};
 
     // Обяснения (по общата документация на Heliotherm) - показват се като подсказка при посочване.
     var TIPS = {
@@ -515,14 +518,18 @@
             var H = chartHover; if (!H) return;
             var x = e.clientX - cv.getBoundingClientRect().left;
             var t = H.t0 + (x - H.L) / (H.w - H.L - H.R) * (H.t1 - H.t0);
-            var ref = H.series[H.keys[0]], best = -1, bd = Infinity;
+            var ref = H.keys.length ? H.series[H.keys[0]] : [], best = -1, bd = Infinity;
             ref.forEach(function (p, i) { var d = Math.abs(p[0] - t); if (d < bd) { bd = d; best = i; } });
-            if (best < 0 || x < H.L || x > H.w - H.R) return hide();
-            var ts = ref[best][0], lx = H.L + (ts - H.t0) / Math.max(1, H.t1 - H.t0) * (H.w - H.L - H.R);
+            if (x < H.L || x > H.w - H.R || (best < 0 && !H.lanes.length)) return hide();
+            var ts = best >= 0 ? ref[best][0] : Math.round(t), lx = H.L + (ts - H.t0) / Math.max(1, H.t1 - H.t0) * (H.w - H.L - H.R);
             var html = '<b>' + new Date(ts * 1000).toLocaleString('bg-BG', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) + '</b>';
             H.keys.forEach(function (k) {
                 var p = H.series[k][best], v = p && p[1] != null ? p[1] + ' °C' : '—';
                 html += '<br><span style="color:' + COLORS[k] + '">●</span> ' + NAMES[k] + ': ' + v;
+            });
+            H.lanes.forEach(function (k) {
+                var isOn = H.on[k].some(function (s) { return ts >= s[0] && ts <= s[1]; });
+                html += '<br><span style="color:' + (LANE_COLORS[k] || '#888') + '">■</span> ' + (LANE_NAMES[k] || k) + ': ' + (isOn ? 'вкл.' : 'изкл.');
             });
             if (H.power.length) {
                 var pb = H.power[0];
@@ -545,28 +552,41 @@
             cv.width = w * dpr; cv.height = h * dpr;
             var c = cv.getContext('2d'); c.scale(dpr, dpr); c.clearRect(0, 0, w, h);
             var power = series.Power || []; delete series.Power;
-            var keys = Object.keys(series);
+            var on = series.On || {}; delete series.On;
+            var keys = Object.keys(series), lanes = Object.keys(on);
             keys.forEach(function (k) { if (!(k in hpHidden)) hpHidden[k] = HP_DEFAULT_ON.indexOf(k) < 0; });
-            var pts = [];
+            lanes.forEach(function (k) { if (!(('on:' + k) in hpHidden)) hpHidden['on:' + k] = true; });   // off by default
+            var shownLanes = lanes.filter(function (k) { return !hpHidden['on:' + k]; });
+            var pts = [], tpts = [];
             keys.forEach(function (k) { if (!hpHidden[k]) series[k].forEach(function (p) { if (p[1] != null) pts.push(p); }); });
-            if (!pts.length) { c.fillStyle = '#888'; c.fillText(keys.length ? 'Всички линии са изключени - включи от легендата.' : 'Още няма записана история.', 14, 24); }
-            if (!pts.length) { legendHtml(); return; }
+            pts.forEach(function (p) { tpts.push(p[0]); });
+            shownLanes.forEach(function (k) { on[k].forEach(function (s) { tpts.push(s[0], s[1]); }); });
+            if (!tpts.length && !hpZoom) { c.fillStyle = '#888'; c.fillText(keys.length ? 'Всички линии са изключени - включи от легендата.' : 'Още няма записана история.', 14, 24); }
+            if (!tpts.length && !hpZoom) { legendHtml(); return; }
+            function legendItem(k, color, name, hidden) {
+                return '<span data-k="' + k + '" style="cursor:pointer;' + (hidden ? 'opacity:.4;text-decoration:line-through' : '') + '"><i style="background:' + color + '"></i>' + name + '</span>';
+            }
             function legendHtml() {
                 var lg = document.getElementById('legend');
-                lg.innerHTML = keys.map(function (k) {
-                    return '<span data-k="' + k + '" style="cursor:pointer;' + (hpHidden[k] ? 'opacity:.4;text-decoration:line-through' : '') + '"><i style="background:' + COLORS[k] + '"></i>' + NAMES[k] + '</span>';
-                }).join('') + (power.length ? '<span data-k="Power" style="cursor:pointer;' + (hpHidden.Power ? 'opacity:.4;text-decoration:line-through' : '') + '"><i style="background:#b07cff"></i>Консумация</span>' : '');
+                lg.innerHTML = keys.map(function (k) { return legendItem(k, COLORS[k], NAMES[k], hpHidden[k]); }).join('')
+                    + (power.length ? legendItem('Power', '#b07cff', 'Консумация', hpHidden.Power) : '')
+                    + lanes.map(function (k) {
+                        return legendItem('on:' + k, LANE_COLORS[k] || '#888', (LANE_NAMES[k] || k) + ' (' + on[k].length + ' пуска)', hpHidden['on:' + k]);
+                    }).join('');
                 lg.querySelectorAll('span').forEach(function (sp) {
+                    sp.title = sp.dataset.k.indexOf('on:') === 0 ? 'Лента под графиката: кога е включен(а). Натисни, за да покажеш/скриеш.' : '';
                     sp.onclick = function () { hpHidden[sp.dataset.k] = !hpHidden[sp.dataset.k]; drawChart(); };
                 });
             }
 
-            var t0 = Math.min.apply(null, pts.map(function (p) { return p[0]; })), t1 = Math.max.apply(null, pts.map(function (p) { return p[0]; }));
-            var lo = Math.min.apply(null, pts.map(function (p) { return p[1]; })), hi = Math.max.apply(null, pts.map(function (p) { return p[1]; }));
+            var t0 = Math.min.apply(null, tpts), t1 = Math.max.apply(null, tpts);
+            var lo = pts.length ? Math.min.apply(null, pts.map(function (p) { return p[1]; })) : 0,
+                hi = pts.length ? Math.max.apply(null, pts.map(function (p) { return p[1]; })) : 1;
             if (hpZoom) { t0 = hpZoom[0]; t1 = hpZoom[1]; }
             lo = Math.floor(lo - 1); hi = Math.ceil(hi + 1);
-            var L = 38, B = 20, T = 8, R = power.length ? 44 : 8;
-            chartHover = {series: series, power: hpHidden.Power ? [] : power, keys: keys.filter(function (k) { return !hpHidden[k]; }), t0: t0, t1: t1, L: L, R: R, w: w};
+            var LANE_H = 9, L = 38, B = 20 + shownLanes.length * LANE_H, T = 8, R = power.length ? 44 : 8;
+            chartHover = {series: series, power: hpHidden.Power ? [] : power, keys: keys.filter(function (k) { return !hpHidden[k]; }),
+                          on: on, lanes: shownLanes, t0: t0, t1: t1, L: L, R: R, w: w};
             function X(t) { return L + (t - t0) / Math.max(1, t1 - t0) * (w - L - R); }
             function Y(v) { return T + (hi - v) / (hi - lo) * (h - T - B); }
             c.font = '11px sans-serif'; c.fillStyle = '#888'; c.strokeStyle = 'rgba(128,128,128,.25)';
@@ -596,6 +616,15 @@
                 power.forEach(function (p, i) { if (i) c.lineTo(X(p[0]), PY(p[1])); else c.moveTo(X(p[0]), PY(p[1])); });
                 c.stroke(); c.setLineDash([]);
             }
+            shownLanes.forEach(function (k, i) {                 // on/off lanes between the plot and the time axis
+                var y = h - B + 3 + i * LANE_H;
+                c.fillStyle = 'rgba(128,128,128,.15)'; c.fillRect(L, y, w - L - R, LANE_H - 3);
+                c.fillStyle = LANE_COLORS[k] || '#888';
+                on[k].forEach(function (s) {
+                    var a = Math.max(L, X(s[0])), b = Math.min(w - R, X(s[1]));
+                    if (b > a) c.fillRect(a, y, Math.max(1, b - a), LANE_H - 3);
+                });
+            });
             legendHtml();
         });
     }

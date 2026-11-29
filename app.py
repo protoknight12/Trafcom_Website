@@ -25123,7 +25123,33 @@ def admin_heatpump_history():
     if host:
         logs = ShellyReadingLog.query.filter(ShellyReadingLog.host == host, ShellyReadingLog.ts >= since, ShellyReadingLog.ts <= until)             .order_by(ShellyReadingLog.ts).all()
         series['Power'] = [[g.ts, round(g.total_power)] for g in logs[::max(1, len(logs) // 600)] if g.total_power is not None]
+    series['On'] = _heatpump_on_periods(rows)
     return jsonify(series)
+
+
+# Pumps and compressor shown as on/off lanes under the heat pump chart (owner's request 2026-11-29)
+HEATPUMP_ON_KEYS = ('Verdichter', 'Heizkreispumpe', 'EQ Pumpe (Ventilator)', 'Zirkulationspumpe WW')
+HEATPUMP_ON_GAP = 300       # s without a row = the pump was not read: the period ends there
+
+
+def _heatpump_on_periods(rows):
+    """{key: [[from, to], ...]} while the value was on, from every (unthinned) minute row; only keys the pump reports."""
+    out, start, last = {}, {}, None
+    for r in rows:
+        d = json.loads(r.data_json)
+        gap = last is not None and r.ts - last > HEATPUMP_ON_GAP
+        for k in HEATPUMP_ON_KEYS:
+            if k not in d:
+                continue
+            p = out.setdefault(k, [])
+            if k in start and (gap or not d[k]):
+                p.append([start.pop(k), last if gap else r.ts])
+            if d[k] and k not in start:
+                start[k] = r.ts
+        last = r.ts
+    for k, s in start.items():
+        out[k].append([s, last])
+    return out
 
 
 @app.route('/admin/heatpump/set', methods=['POST'])

@@ -335,3 +335,19 @@ def test_notifications_in_one_field_under_main_menu(client, monkeypatch):
     # never printed: hidden for print on every page, print documents included
     assert '<div class="notify-field no-print">' in page
     assert '@media print { .notify-field { display: none !important; } }' in page
+
+
+def test_history_on_periods_for_pumps_and_compressor(client):
+    """Compressor / pumps as on-periods: every minute row (not thinned), a gap > 5 min ends a period, only keys the pump
+    reports, a period still running ends at the last row."""
+    R = lambda ts, **d: HeatPumpReading(ts=ts, data_json=json.dumps(d))
+    rows = [R(0, Verdichter=False, Heizkreispumpe=True), R(60, Verdichter=True, Heizkreispumpe=True),
+            R(120, Verdichter=True, Heizkreispumpe=False), R(180, Verdichter=False, Heizkreispumpe=False),
+            R(240, Verdichter=True, Heizkreispumpe=True), R(1000, Verdichter=True, Heizkreispumpe=True),
+            R(1060, Verdichter=True, Heizkreispumpe=True)]
+    on = appmod._heatpump_on_periods(rows)
+    assert on == {'Verdichter': [[60, 180], [240, 240], [1000, 1060]],
+                  'Heizkreispumpe': [[0, 120], [240, 240], [1000, 1060]]}
+    assert appmod._heatpump_on_periods([]) == {}
+    _login(client, 'hp_admin')
+    assert 'On' in client.get('/admin/heatpump/history?hours=1').get_json()
