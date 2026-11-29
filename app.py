@@ -25415,10 +25415,26 @@ def admin_heatpump_restart_codes():
 HEATPUMP_CONV_USER_KEY = _HP_PREFIX + 'conv_user'
 HEATPUMP_CONV_PW_KEY = _HP_PREFIX + 'conv_password_enc'
 HEATPUMP_CONV_AUTO_KEY = _HP_PREFIX + 'conv_auto'
-HEATPUMP_CONV_RESTART_AFTER = 300    # s without a pump reading before an automatic restart
-HEATPUMP_CONV_RESTART_EVERY = 1800   # s at least between two restarts (manual ones count too)
-_heatpump_conv = {'last': None, 'ok': None, 'error': None, 'auto': False}
+# Automatic restart settings (owner's request 2026-11-29), each in EditableText: key -> (label, default, min, max)
+HEATPUMP_CONV_CFG = {
+    'conv_after_min': ('Минути без връзка до рестарт', 5, 1, 240),
+    'conv_attempts': ('Опити при една загуба на връзка', 3, 1, 20),
+    'conv_every_min': ('Минути между опитите', 15, 2, 240),
+}
+_heatpump_conv = {'last': None, 'ok': None, 'error': None, 'auto': False, 'outage': None, 'tries': 0}
 _heatpump_conv_lock = threading.Lock()
+
+
+def _heatpump_conv_cfg():
+    """{key: int} with defaults for a missing or broken value. Needs an app context."""
+    out = {}
+    for k, (_, default, lo, hi) in HEATPUMP_CONV_CFG.items():
+        try:
+            v = int(get_text(_HP_PREFIX + k, ''))
+        except ValueError:
+            v = default
+        out[k] = v if lo <= v <= hi else default
+    return out
 
 
 def _heatpump_conv_creds():
@@ -25465,26 +25481,31 @@ def _heatpump_conv_restart(creds, host_port, auto=False):
 
 def _heatpump_conv_watchdog(host, offline_since, now=None):
     """Called by the poller while the pump is offline: restarts the converter once the pump has been unreadable for
-    HEATPUMP_CONV_RESTART_AFTER, at most every HEATPUMP_CONV_RESTART_EVERY, only when switched on and credentials
-    are set. Not while a hard restart runs or the central supply is known to be off (then the pump is simply
-    unpowered)."""
+    conv_after_min, then again every conv_every_min (a manual restart counts for that spacing), at most conv_attempts
+    times in one outage (offline_since identifies it; the count starts over when the pump came back). Only when
+    switched on and credentials are set; not while a hard restart runs or the central supply is known to be off (then
+    the pump is simply unpowered)."""
     now = now or time.time()
-    last = _heatpump_conv['last']
-    if not host or offline_since is None or now - offline_since < HEATPUMP_CONV_RESTART_AFTER \
-            or (last and now - last < HEATPUMP_CONV_RESTART_EVERY):
+    if not host or offline_since is None or _heatpump_restart['running'] or _heatpump_relay_cache['is_on'] is False:
         return
-    if _heatpump_restart['running'] or _heatpump_relay_cache['is_on'] is False:
-        return
+    if _heatpump_conv['outage'] != offline_since:
+        _heatpump_conv.update(outage=offline_since, tries=0)
     with app.app_context():
         try:
+            cfg = _heatpump_conv_cfg()
             creds = _heatpump_conv_creds() if get_text(HEATPUMP_CONV_AUTO_KEY, '') == '1' else None
         finally:
             db.session.remove()
-    if not creds:
+    last = _heatpump_conv['last']
+    if not creds or _heatpump_conv['tries'] >= cfg['conv_attempts'] or now - offline_since < cfg['conv_after_min'] * 60 \
+            or (last and now - last < cfg['conv_every_min'] * 60):
         return
+    _heatpump_conv['tries'] += 1
     err = _heatpump_conv_restart(creds, host, auto=True)
+    _heatpump_conv['last'] = now                 # the same clock as the checks above
     _heatpump_activity('система', 'system', 'Термопомпа: няма връзка от ' + str(int((now - offline_since) // 60))
-                       + ' мин - автоматичен рестарт на конвертора RS232/Ethernet' + (f' неуспешен: {err}' if err else ''))
+                       + f' мин - автоматичен рестарт на конвертора RS232/Ethernet, опит {_heatpump_conv["tries"]} от '
+                       + str(cfg['conv_attempts']) + (f' неуспешен: {err}' if err else ''))
 
 
 def _heatpump_conv_ctx():
@@ -25492,7 +25513,7 @@ def _heatpump_conv_ctx():
             'conv_auto': get_text(HEATPUMP_CONV_AUTO_KEY, '') == '1', 'conv_key': _network_api_fernet() is not None,
             'conv_state': dict(_heatpump_conv, last=(datetime.fromtimestamp(_heatpump_conv['last'], APP_TZ)
                                                        if _heatpump_conv['last'] else None)),
-            'conv_after_min': HEATPUMP_CONV_RESTART_AFTER // 60, 'conv_every_min': HEATPUMP_CONV_RESTART_EVERY // 60}
+            'conv_cfg': _heatpump_conv_cfg(), 'conv_fields': HEATPUMP_CONV_CFG}
 
 
 @app.route('/admin/heatpump/converter', methods=['POST'])
@@ -25506,11 +25527,21 @@ def admin_heatpump_converter():
             flash('Паролата не може да се запази: на сървъра не е зададен NETWORK_API_ENCRYPTION_KEY.', 'error')
             return redirect(url_for('admin_heatpump', _anchor='faults'))
         _heatpump_save_setting(HEATPUMP_CONV_PW_KEY, enc)
+    cfg = {}
+    for k, (label, _, lo, hi) in HEATPUMP_CONV_CFG.items():
+        raw = (request.form.get(k) or '').strip()
+        if not raw.isdigit() or not lo <= int(raw) <= hi:
+            db.session.rollback()
+            flash(f'{label}: цяло число от {lo} до {hi}.', 'error')
+            return redirect(url_for('admin_heatpump', _anchor='faults'))
+        cfg[k] = int(raw)
+        _heatpump_save_setting(_HP_PREFIX + k, str(cfg[k]))
     _heatpump_save_setting(HEATPUMP_CONV_USER_KEY, user[:50])
     _heatpump_save_setting(HEATPUMP_CONV_AUTO_KEY, '1' if auto else '0')
     db.session.commit()
     log_action('Термопомпа: настройки на конвертора RS232/Ethernet (автоматичен рестарт '
-               + ('вкл.' if auto else 'изкл.') + (', нова парола' if pw else '') + ')')
+               + ('вкл.' if auto else 'изкл.') + f' - след {cfg["conv_after_min"]} мин, {cfg["conv_attempts"]} опита през '
+               + f'{cfg["conv_every_min"]} мин' + (', нова парола' if pw else '') + ')')
     flash('Настройките на конвертора са запазени.', 'success')
     return redirect(url_for('admin_heatpump', _anchor='faults'))
 

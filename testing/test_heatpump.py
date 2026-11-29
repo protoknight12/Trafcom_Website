@@ -381,17 +381,24 @@ def conv(client, monkeypatch):
     return client, calls, state
 
 
+CFG = {'conv_after_min': '5', 'conv_attempts': '2', 'conv_every_min': '10'}
+
+
 def test_converter_settings_and_manual_restart(conv):
     c, calls, state = conv
-    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': 's3cret', 'auto': '1'})
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': 's3cret', 'auto': '1', **CFG})
     with flask_app.app_context():
         raw = appmod.get_text(appmod.HEATPUMP_CONV_PW_KEY, '')
         assert raw and 's3cret' not in raw                       # stored encrypted
         assert appmod._heatpump_conv_creds() == ('adm', 's3cret')
-    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': ''})   # blank = unchanged, auto off
+        assert appmod._heatpump_conv_cfg() == {'conv_after_min': 5, 'conv_attempts': 2, 'conv_every_min': 10}
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': '', **CFG})   # blank = unchanged, auto off
     with flask_app.app_context():
         assert appmod._heatpump_conv_creds() == ('adm', 's3cret')
         assert appmod.get_text(appmod.HEATPUMP_CONV_AUTO_KEY, '') == '0'
+    c.post('/admin/heatpump/converter', data={'user': 'zzz', 'password': 'new', **CFG, 'conv_attempts': '0'})
+    with flask_app.app_context():                                 # out of range: nothing saved
+        assert appmod._heatpump_conv_creds() == ('adm', 's3cret') and appmod._heatpump_conv_cfg()['conv_attempts'] == 2
     state['reset_raises'] = True                                  # the device reboots before it answers
     c.post('/admin/heatpump/converter/restart')
     assert [p.split('?')[0] for _, p in calls] == ['/cgi/login.cgi', '/cgi/reset.cgi'] and calls[0][0] == '10.0.0.5'
@@ -408,26 +415,35 @@ def test_converter_restart_requires_admin_and_credentials(conv):
     assert calls == []                                            # no credentials yet
     c.get('/logout')
     _login(c, 'hp_worker')
-    assert c.post('/admin/heatpump/converter', data={'user': 'x', 'password': 'y'}).status_code == 302
+    assert c.post('/admin/heatpump/converter', data={'user': 'x', 'password': 'y', **CFG}).status_code == 302
     with flask_app.app_context():
         assert appmod._heatpump_conv_creds() is None
 
 
 def test_converter_watchdog_rules(conv):
+    """after 5 min, every 10 min, 2 attempts per outage; a new outage starts the count over."""
     c, calls, _ = conv
-    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': 's3cret', 'auto': '1'})
-    now = 1_000_000.0
-    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 200, now)        # offline only 200 s
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': 's3cret', 'auto': '1', **CFG})
+    now, out = 1_000_000.0, 1_000_000.0 - 400
+    wd = lambda since, t: appmod._heatpump_conv_watchdog('10.0.0.5:23', since, t)
+    wd(now - 200, now)                                           # offline only 200 s
     assert calls == []
-    appmod._heatpump_relay_cache['is_on'] = False                         # supply off: the pump is just unpowered
-    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now)
+    appmod._heatpump_relay_cache['is_on'] = False                # supply off: the pump is just unpowered
+    wd(out, now)
     assert calls == []
     appmod._heatpump_relay_cache['is_on'] = None
-    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now)
-    assert len(calls) == 2 and appmod._heatpump_conv['auto'] is True
-    appmod._heatpump_conv['last'] = now
-    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now + 600)  # inside the 30 min limit
+    wd(out, now)
+    assert len(calls) == 2 and appmod._heatpump_conv['auto'] is True and appmod._heatpump_conv['tries'] == 1
+    wd(out, now + 300)                                           # inside the 10 min spacing
     assert len(calls) == 2
-    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': '', 'auto': ''})
-    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now + 4000) # switched off
-    assert len(calls) == 2
+    wd(out, now + 700)                                           # attempt 2
+    assert len(calls) == 4
+    wd(out, now + 2000)                                          # attempts used up for this outage
+    assert len(calls) == 4
+    wd(now + 2500, now + 2700)                                   # new outage, but only 200 s long
+    assert len(calls) == 4
+    wd(now + 2500, now + 2900)                                   # new outage, 400 s: counts again
+    assert len(calls) == 6 and appmod._heatpump_conv['tries'] == 1
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': '', **CFG})
+    wd(now + 9000, now + 20000)                                  # switched off
+    assert len(calls) == 6

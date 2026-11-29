@@ -217,7 +217,8 @@
 
     <h3 class="hp-section">Конвертор RS232 → Ethernet</h3>
     <p class="text-muted text-small" style="margin-top: 0;">Понякога конверторът спира да предава данни и връзката с помпата се губи. Рестартът му не спира термопомпата - само връзката за около минута.
-        Автоматично: след {{ conv_after_min }} мин без връзка, най-много веднъж на {{ conv_every_min }} мин (не и при изключено централно захранване или твърд рестарт).</p>
+        Автоматично: след {{ conv_cfg.conv_after_min }} мин без връзка, после отново през {{ conv_cfg.conv_every_min }} мин, най-много {{ conv_cfg.conv_attempts }} опита, докато връзката се върне
+        (не и при изключено централно захранване или твърд рестарт).</p>
     {% if not conv_key %}<p class="hp-notice">На сървъра не е зададен NETWORK_API_ENCRYPTION_KEY - паролата не може да се запази.</p>{% endif %}
     <form action="{{ url_for('admin_heatpump_converter') }}" method="POST" style="display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;">
         {% include 'partials/csrf_field.html' %}
@@ -225,6 +226,9 @@
         <label class="text-small">Парола {% if conv_pw_set %}<span class="text-muted">(записана - празно = без промяна)</span>{% endif %}<br>
             <input type="password" name="password" maxlength="50" autocomplete="new-password"></label>
         <label class="text-small"><input type="checkbox" name="auto" value="1" {{ 'checked' if conv_auto else '' }}> Автоматичен рестарт</label>
+        {% for k, (label, _, lo, hi) in conv_fields.items() %}
+        <label class="text-small">{{ label }}<br><input type="number" name="{{ k }}" value="{{ conv_cfg[k] }}" min="{{ lo }}" max="{{ hi }}" step="1" required style="width: 90px;"></label>
+        {% endfor %}
         <button type="submit" class="btn">Запази</button>
     </form>
     <form action="{{ url_for('admin_heatpump_converter_restart') }}" method="POST" style="margin-top: 10px;"
