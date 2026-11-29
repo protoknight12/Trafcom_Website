@@ -351,3 +351,83 @@ def test_history_on_periods_for_pumps_and_compressor(client):
     assert appmod._heatpump_on_periods([]) == {}
     _login(client, 'hp_admin')
     assert 'On' in client.get('/admin/heatpump/history?hours=1').get_json()
+
+
+# ---------------- Restart of the RS232 -> Ethernet converter (2026-11-29) ----------------
+@pytest.fixture
+def conv(client, monkeypatch):
+    from cryptography.fernet import Fernet
+    monkeypatch.setenv('NETWORK_API_ENCRYPTION_KEY', Fernet.generate_key().decode())
+    calls = []
+    state = {'login_page': 'ok', 'reset_raises': False, 'down': False}
+
+    def fake_http(host, path):
+        calls.append((host, path))
+        if state['down']:
+            raise OSError('timed out')
+        if path.startswith('/cgi/login.cgi'):
+            return 'Invalid User name or Password' if state['login_page'] == 'bad' else '<frameset>'
+        if state['reset_raises']:
+            raise ConnectionResetError()
+        return 'ok'
+    monkeypatch.setattr(appmod, '_heatpump_conv_http', fake_http)
+    monkeypatch.setitem(appmod._heatpump_conv, 'last', None)
+    monkeypatch.setitem(appmod._heatpump_restart, 'running', False)
+    monkeypatch.setitem(appmod._heatpump_relay_cache, 'is_on', None)
+    _login(client, 'hp_admin')
+    with flask_app.app_context():
+        appmod._heatpump_save_setting(appmod.HEATPUMP_HOST_KEY, '10.0.0.5:23')
+        db.session.commit()
+    return client, calls, state
+
+
+def test_converter_settings_and_manual_restart(conv):
+    c, calls, state = conv
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': 's3cret', 'auto': '1'})
+    with flask_app.app_context():
+        raw = appmod.get_text(appmod.HEATPUMP_CONV_PW_KEY, '')
+        assert raw and 's3cret' not in raw                       # stored encrypted
+        assert appmod._heatpump_conv_creds() == ('adm', 's3cret')
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': ''})   # blank = unchanged, auto off
+    with flask_app.app_context():
+        assert appmod._heatpump_conv_creds() == ('adm', 's3cret')
+        assert appmod.get_text(appmod.HEATPUMP_CONV_AUTO_KEY, '') == '0'
+    state['reset_raises'] = True                                  # the device reboots before it answers
+    c.post('/admin/heatpump/converter/restart')
+    assert [p.split('?')[0] for _, p in calls] == ['/cgi/login.cgi', '/cgi/reset.cgi'] and calls[0][0] == '10.0.0.5'
+    assert appmod._heatpump_conv['ok'] is True
+    state['login_page'] = 'bad'
+    c.post('/admin/heatpump/converter/restart')
+    assert appmod._heatpump_conv['ok'] is False and 's3cret' not in appmod._heatpump_conv['error']
+    assert c.get('/admin/heatpump').status_code == 200
+
+
+def test_converter_restart_requires_admin_and_credentials(conv):
+    c, calls, _ = conv
+    c.post('/admin/heatpump/converter/restart')
+    assert calls == []                                            # no credentials yet
+    c.get('/logout')
+    _login(c, 'hp_worker')
+    assert c.post('/admin/heatpump/converter', data={'user': 'x', 'password': 'y'}).status_code == 302
+    with flask_app.app_context():
+        assert appmod._heatpump_conv_creds() is None
+
+
+def test_converter_watchdog_rules(conv):
+    c, calls, _ = conv
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': 's3cret', 'auto': '1'})
+    now = 1_000_000.0
+    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 200, now)        # offline only 200 s
+    assert calls == []
+    appmod._heatpump_relay_cache['is_on'] = False                         # supply off: the pump is just unpowered
+    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now)
+    assert calls == []
+    appmod._heatpump_relay_cache['is_on'] = None
+    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now)
+    assert len(calls) == 2 and appmod._heatpump_conv['auto'] is True
+    appmod._heatpump_conv['last'] = now
+    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now + 600)  # inside the 30 min limit
+    assert len(calls) == 2
+    c.post('/admin/heatpump/converter', data={'user': 'adm', 'password': '', 'auto': ''})
+    appmod._heatpump_conv_watchdog('10.0.0.5:23', now - 400, now + 4000) # switched off
+    assert len(calls) == 2

@@ -24326,6 +24326,7 @@ def _heatpump_loop():
     hp = hp_host = None
     last_slow = 0.0
     fault_key = saved_mode = None   # last stored fault sync (count, last entry time) / last Betriebsart written to settings
+    conv_host = offline_since = None    # for the converter watchdog: last configured host / first failed tick of this outage
     while True:
         try:
             db_ok = True
@@ -24343,7 +24344,9 @@ def _heatpump_loop():
                 _poller_failed('heatpump-db')
                 db_ok = False
                 host = hp_host
+            conv_host = host
             if not host:
+                offline_since = None
                 _heatpump_live.update(online=False, error='не е зададен адрес на конвертора')
                 _poller_seen.pop('heatpump', None)  # not configured: /health says "not_started", not "stale"
             else:
@@ -24379,6 +24382,7 @@ def _heatpump_loop():
                         finally:
                             db.session.remove()
                 _heatpump_live.update(ts=now, online=True, error=None, data=data)
+                offline_since = None
                 if db_ok:  # a tick that could not use the database is not a success for /health
                     _poller_mark('heatpump')
         except Exception as e:
@@ -24389,6 +24393,11 @@ def _heatpump_loop():
             hp = None
             last_slow = 0.0
             _heatpump_live.update(online=False, error=str(e) or e.__class__.__name__)
+            offline_since = offline_since or time.time()
+            try:
+                _heatpump_conv_watchdog(conv_host, offline_since)
+            except Exception:
+                _poller_failed('heatpump-converter')
         time.sleep(HEATPUMP_POLL_INTERVAL)
 
 
@@ -24991,7 +25000,7 @@ def _heatpump_control_ctx():
                               for i in HeatPumpInterval.query.order_by(HeatPumpInterval.weekday, HeatPumpInterval.start_min)],
             'fault_codes': sorted(codes.values(), key=lambda c: c['last'], reverse=True),
             'faults': HeatPumpFault.query.order_by(HeatPumpFault.ts.desc(), HeatPumpFault.id.desc()).limit(50).all(),
-            'restart_codes': _heatpump_restart_codes(),
+            'restart_codes': _heatpump_restart_codes(), **_heatpump_conv_ctx(),
             'protect_cfg': _hvac_protect_cfg(), 'protect_labels': HVAC_PROTECT_LABELS,
             'residual_min': _heatpump_residual_min(),
             'supply_limits': _hvac_supply_limits(),
@@ -25396,6 +25405,130 @@ def admin_heatpump_restart_codes():
     db.session.commit()
     log_action(f'Термопомпа: автоматичен рестарт при грешки {", ".join(map(str, codes)) or "- няма"}')
     flash('Грешките за автоматичен рестарт са запазени.', 'success')
+    return redirect(url_for('admin_heatpump', _anchor='faults'))
+
+
+# ----- Restart of the RS232 -> Ethernet converter (owner's request 2026-11-29) -----
+# The DIEWU TX1022 ("Net UART") sometimes stops passing data and only a restart helps. Its web page logs in with
+# GET /cgi/login.cgi?Username=&Password= (the device's own design, LAN only) and restarts with GET /cgi/reset.cgi.
+# The password is stored Fernet-encrypted (NETWORK_API_ENCRYPTION_KEY), never in the code (public repo).
+HEATPUMP_CONV_USER_KEY = _HP_PREFIX + 'conv_user'
+HEATPUMP_CONV_PW_KEY = _HP_PREFIX + 'conv_password_enc'
+HEATPUMP_CONV_AUTO_KEY = _HP_PREFIX + 'conv_auto'
+HEATPUMP_CONV_RESTART_AFTER = 300    # s without a pump reading before an automatic restart
+HEATPUMP_CONV_RESTART_EVERY = 1800   # s at least between two restarts (manual ones count too)
+_heatpump_conv = {'last': None, 'ok': None, 'error': None, 'auto': False}
+_heatpump_conv_lock = threading.Lock()
+
+
+def _heatpump_conv_creds():
+    """(user, password) or None when not set or not decryptable. Needs an app context."""
+    user = get_text(HEATPUMP_CONV_USER_KEY, '').strip()
+    pw = _decrypt_secret(get_text(HEATPUMP_CONV_PW_KEY, ''))
+    return (user, pw) if user and pw else None
+
+
+def _heatpump_conv_http(host, path):
+    with urllib.request.urlopen(f'http://{host}{path}', timeout=5) as r:
+        return r.read(8192).decode('latin-1', 'replace')
+
+
+def _heatpump_conv_restart(creds, host_port, auto=False):
+    """Log in to the converter and call its reset. Returns None (sent) or a Bulgarian error, never raises and never
+    puts the password in the error. The reset itself may drop the connection while the device reboots: that counts as
+    sent. One at a time; the time is recorded even on failure (rate limit of the automatic restart)."""
+    host = (host_port or '').strip().split(':')[0]
+    if not host:
+        return 'не е зададен адрес на конвертора'
+    if not _heatpump_conv_lock.acquire(blocking=False):
+        return 'рестартът на конвертора вече тече'
+    try:
+        user, pw = creds
+        try:
+            page = _heatpump_conv_http(host, '/cgi/login.cgi?' + urllib.parse.urlencode({'Username': user, 'Password': pw}))
+        except Exception:
+            err = 'конверторът не отговаря на уеб страницата си'
+        else:
+            if 'Invalid User name or Password' in page:
+                err = 'конверторът не прие потребителя или паролата'
+            else:
+                try:
+                    _heatpump_conv_http(host, '/cgi/reset.cgi')
+                except Exception:
+                    pass                     # rebooting before it answered
+                err = None
+        _heatpump_conv.update(last=time.time(), ok=err is None, error=err, auto=auto)
+        return err
+    finally:
+        _heatpump_conv_lock.release()
+
+
+def _heatpump_conv_watchdog(host, offline_since, now=None):
+    """Called by the poller while the pump is offline: restarts the converter once the pump has been unreadable for
+    HEATPUMP_CONV_RESTART_AFTER, at most every HEATPUMP_CONV_RESTART_EVERY, only when switched on and credentials
+    are set. Not while a hard restart runs or the central supply is known to be off (then the pump is simply
+    unpowered)."""
+    now = now or time.time()
+    last = _heatpump_conv['last']
+    if not host or offline_since is None or now - offline_since < HEATPUMP_CONV_RESTART_AFTER \
+            or (last and now - last < HEATPUMP_CONV_RESTART_EVERY):
+        return
+    if _heatpump_restart['running'] or _heatpump_relay_cache['is_on'] is False:
+        return
+    with app.app_context():
+        try:
+            creds = _heatpump_conv_creds() if get_text(HEATPUMP_CONV_AUTO_KEY, '') == '1' else None
+        finally:
+            db.session.remove()
+    if not creds:
+        return
+    err = _heatpump_conv_restart(creds, host, auto=True)
+    _heatpump_activity('система', 'system', 'Термопомпа: няма връзка от ' + str(int((now - offline_since) // 60))
+                       + ' мин - автоматичен рестарт на конвертора RS232/Ethernet' + (f' неуспешен: {err}' if err else ''))
+
+
+def _heatpump_conv_ctx():
+    return {'conv_user': get_text(HEATPUMP_CONV_USER_KEY, ''), 'conv_pw_set': bool(get_text(HEATPUMP_CONV_PW_KEY, '')),
+            'conv_auto': get_text(HEATPUMP_CONV_AUTO_KEY, '') == '1', 'conv_key': _network_api_fernet() is not None,
+            'conv_state': dict(_heatpump_conv, last=(datetime.fromtimestamp(_heatpump_conv['last'], APP_TZ)
+                                                       if _heatpump_conv['last'] else None)),
+            'conv_after_min': HEATPUMP_CONV_RESTART_AFTER // 60, 'conv_every_min': HEATPUMP_CONV_RESTART_EVERY // 60}
+
+
+@app.route('/admin/heatpump/converter', methods=['POST'])
+@role_required('admin')
+def admin_heatpump_converter():
+    """Converter login (blank password = unchanged) and the automatic restart switch."""
+    user, pw, auto = (request.form.get('user') or '').strip(), request.form.get('password') or '', bool(request.form.get('auto'))
+    if pw:
+        enc = _encrypt_secret(pw)
+        if not enc:
+            flash('Паролата не може да се запази: на сървъра не е зададен NETWORK_API_ENCRYPTION_KEY.', 'error')
+            return redirect(url_for('admin_heatpump', _anchor='faults'))
+        _heatpump_save_setting(HEATPUMP_CONV_PW_KEY, enc)
+    _heatpump_save_setting(HEATPUMP_CONV_USER_KEY, user[:50])
+    _heatpump_save_setting(HEATPUMP_CONV_AUTO_KEY, '1' if auto else '0')
+    db.session.commit()
+    log_action('Термопомпа: настройки на конвертора RS232/Ethernet (автоматичен рестарт '
+               + ('вкл.' if auto else 'изкл.') + (', нова парола' if pw else '') + ')')
+    flash('Настройките на конвертора са запазени.', 'success')
+    return redirect(url_for('admin_heatpump', _anchor='faults'))
+
+
+@app.route('/admin/heatpump/converter/restart', methods=['POST'])
+@limiter.limit('10 per hour')
+@role_required('admin')
+def admin_heatpump_converter_restart():
+    creds = _heatpump_conv_creds()
+    if not creds:
+        flash('Първо въведи потребител и парола на конвертора.', 'error')
+        return redirect(url_for('admin_heatpump', _anchor='faults'))
+    err = _heatpump_conv_restart(creds, get_text(HEATPUMP_HOST_KEY, ''))
+    log_action('Термопомпа: рестарт на конвертора RS232/Ethernet' + (f' неуспешен: {err}' if err else ''))
+    if err:
+        flash(f'Рестартът не успя: {err}.', 'error')
+    else:
+        flash('Конверторът се рестартира. Връзката с термопомпата ще се възстанови до около минута.', 'success')
     return redirect(url_for('admin_heatpump', _anchor='faults'))
 
 
