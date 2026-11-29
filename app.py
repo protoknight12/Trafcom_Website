@@ -11,6 +11,7 @@ import socket
 import calendar
 import subprocess
 import difflib
+import glob
 import uuid
 import hashlib
 import io
@@ -3423,7 +3424,7 @@ def _hall_parcels():
 
 HALL_EQUIPMENT_KINDS = {'inverter': 'Инвертор', 'battery': 'Батериен блок', 'panel': 'Ел. табло', 'convector': 'Конвектор',
                         'sensor': 'Температурен сензор', 'network': 'Мрежово устройство', 'camera': 'Камера',
-                        'heatpump': 'Термопомпа'}
+                        'heatpump': 'Термопомпа', 'server': 'Сървър'}
 
 # Само тези видове оборудване виждат клиентите на /factory3d (работниците - всичко без камерите); останалото (камери, мрежа, табла, сензори,
 # инвертори, батерии) разкрива охраната и ел. схемата на обекта. Нов вид е скрит, докато не се добави тук.
@@ -9902,7 +9903,8 @@ def admin_hall_live():
                     'ruecklauf': d.get('Temp. Ruecklauf'), 'aussen': d.get('Temp. Aussen'),
                     'compressor': d.get('Verdichter'), 'fault': d.get('Stoerung'),
                     'mode': _heatpump_live['slow'].get('Betriebsart')}
-    return jsonify({'machines': machines, 'convectors': convectors, 'batteries': batteries, 'sensors': sensors, 'heatpump': heatpump, 'rooms': rooms, 'room_src': room_src,
+    server = _server_power() if HallEquipment.query.filter_by(kind='server').first() else None
+    return jsonify({'machines': machines, 'convectors': convectors, 'batteries': batteries, 'sensors': sensors, 'heatpump': heatpump, 'server': server, 'rooms': rooms, 'room_src': room_src,
                     'panels': {pid: {'power': round(e['total_power']), 'online': e['online']} for pid, e in by_panel.items()}})
 
 
@@ -10130,7 +10132,7 @@ _hall_register_device_hooks()
 # size (w, d, h) and elevation of each equipment kind when it is placed automatically
 HALL_EQUIPMENT_DEFAULTS = {'panel': (0.8, 0.25, 1.2, 1.4), 'convector': (1.0, 0.12, 0.45, 0.2), 'sensor': (0.08, 0.03, 0.08, 1.6),
                            'network': (0.45, 0.25, 0.1, 2.0), 'battery': (0.6, 0.6, 1.8, 0.0), 'inverter': (0.6, 0.3, 0.7, 1.2),
-                           'camera': (0.15, 0.15, 0.12, 4.0), 'heatpump': (1.0, 0.8, 1.4, 0.0)}
+                           'camera': (0.15, 0.15, 0.12, 4.0), 'heatpump': (1.0, 0.8, 1.4, 0.0), 'server': (0.45, 0.7, 0.09, 0.0)}
 
 
 @app.route('/api/hall/sun')
@@ -24025,6 +24027,68 @@ def _convector_log_tick():
             db.session.add(ShellyReadingLog(host=f'conv:{c.id}', ts=now_ts, total_power=st['power_w'], channels_json='[]'))
 
 
+# ----- SERVER POWER: the draw of the machine this app runs on (HP ProLiant DL380p Gen8, iLO) -----
+# Logged into ShellyReadingLog under host SERVER_POWER_KEY (like a convector's 'conv:<id>'), so the charts, cost, "Виж лог" and
+# retention are the meters' own. It is a sub-consumer of its room: shown there, never added to any meter's or panel's total.
+
+SERVER_POWER_KEY = 'server'
+SERVER_ROOM_NAME = 'Кухня'          # until a "Сървър" marker is placed on the hall plan
+# Exactly this argv is what the sudoers line has to allow (read-only); `-n` never waits for a password.
+SERVER_IPMI_CMD = ['sudo', '-n', '/usr/bin/ipmitool', 'dcmi', 'power', 'reading']
+SERVER_HWMON_GLOB = '/sys/class/hwmon/hwmon*/device/power1_average'   # ACPI power meter, microwatts, world readable, 5 min average
+SERVER_IPMI_RETRY = 600             # s: a refused sudo is logged by the system, so not on every read
+SERVER_SOURCES = {'ipmitool': 'ipmitool, моментна', 'acpi': 'ACPI, средно за 5 мин'}
+_server_ipmi_failed = 0.0
+
+
+def _server_power_read():
+    """{'online', 'power' (W), 'source'}: ipmitool when allowed, else the ACPI power meter, else offline (a dev PC)."""
+    global _server_ipmi_failed
+    if time.time() - _server_ipmi_failed >= SERVER_IPMI_RETRY:
+        try:
+            out = subprocess.run(SERVER_IPMI_CMD, capture_output=True, text=True, timeout=10)
+            m = re.search(r'Instantaneous power reading:\s*(\d+)\s*Watts', out.stdout) if out.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            m = None
+        if m and int(m[1]) > 0:
+            return {'online': True, 'power': float(m[1]), 'source': 'ipmitool'}
+        _server_ipmi_failed = time.time()
+    for path in sorted(glob.glob(SERVER_HWMON_GLOB)):
+        try:
+            with open(path) as f:
+                watts = int(f.read()) / 1_000_000
+        except (OSError, ValueError):
+            continue
+        if watts > 0:
+            return {'online': True, 'power': round(watts, 1), 'source': 'acpi'}
+    return {'online': False, 'power': None, 'source': None}
+
+
+def _server_power():
+    snap = _live_cached('server-power', _server_power_read, lambda: {'online': False, 'power': None, 'source': None})
+    return dict(snap, label=SERVER_SOURCES.get(snap['source'], ''))
+
+
+def _server_room_id():
+    """The room the server's consumption belongs to: where its marker stands on the hall plan, else the room named SERVER_ROOM_NAME."""
+    eq = HallEquipment.query.filter_by(kind='server').first()
+    if eq:
+        parent = db.session.get(HallShape, eq.parent_id) if eq.parent_id else None
+        if parent is not None and parent.kind == 'room':
+            return parent.room_id
+        at = _hall_room_at(eq.x + eq.width / 2, eq.z + eq.depth / 2, (eq.elevation or 0) + (eq.height or 0) / 2)
+        return at[0] if at else None
+    room = Room.query.filter_by(name=SERVER_ROOM_NAME).first()
+    return room.id if room else None
+
+
+@app.route('/admin/server-power/data')
+@role_required('admin')
+@limiter.exempt  # polled by the server's log page
+def admin_server_power_data():
+    return jsonify(_server_power())
+
+
 def _shelly_history_poll_tick():
     """
     One poll-and-log cycle: snapshot every configured meter, write a
@@ -24054,6 +24118,9 @@ def _shelly_history_poll_tick():
                 total_power=snap['total_power'], total_energy=snap['total_energy'],
                 channels_json=json.dumps(snap['channels']),
             ))
+    server = _server_power()
+    if server['online']:
+        db.session.add(ShellyReadingLog(host=SERVER_POWER_KEY, ts=now_ts, total_power=server['power'], channels_json='[]'))
     db.session.commit()
 
 
@@ -24682,6 +24749,8 @@ def admin_heatpump_cost():
 def _meter_log_keys(key):
     """ShellyReadingLog.host keys of the consuming meter named by `key` (what the live feed calls its host: an IP / MQTT topic of a
     Shelly - which may have rows under both -, "ip:port" of a DTSU Modbus meter, "conv:<id>" of a convector). 404 for anything else."""
+    if key == SERVER_POWER_KEY:
+        return [key]
     d = _shelly_by_key(key)
     if d:
         return list(dict.fromkeys(k for k in (d.mqtt_topic, d.host) if k))
@@ -24900,7 +24969,7 @@ def _modbus_log_sections(d, limit):
 @app.route('/admin/device-log')
 @role_required('admin')
 def admin_device_log():
-    """Last ?limit= rows (50 / 200 / 1000 / 5000) the poller wrote for one device: ?kind=shelly|modbus|heatpump|machine (a machine = every meter linked to it) &id=."""
+    """Last ?limit= rows (50 / 200 / 1000 / 5000) the poller wrote for one device: ?kind=shelly|modbus|heatpump|server|machine (a machine = every meter linked to it) &id=."""
     kind, ident = request.args.get('kind', ''), request.args.get('id', type=int)
     limit = request.args.get('limit', 50, type=int)
     limit = limit if limit in DEVICE_LOG_LIMITS else 50
@@ -24934,6 +25003,9 @@ def admin_device_log():
         energy_devices.append({'key': f'conv:{c.id}', 'name': c.name})
     elif kind == 'heatpump':
         title, sections = 'Термопомпа', [_heatpump_log_section(limit)]
+    elif kind == 'server':
+        title, sections = 'Сървър', [_shelly_log_section('Сървър', SERVER_POWER_KEY, limit)]
+        energy_devices.append({'key': SERVER_POWER_KEY, 'name': title})
     else:
         abort(404)
     return render_template('admin_device_log.html', title=title, sections=sections, limit=limit, limits=DEVICE_LOG_LIMITS,
@@ -31664,7 +31736,7 @@ def admin_factory_map_room(room_id):
     battery_stacks = BatteryStack.query.filter_by(room_id=room.id).order_by(BatteryStack.id).all()
     return render_template(
         'admin_factory_map_room.html', room=room, machines=machines, panels=panels, convectors=convectors,
-        battery_stacks=battery_stacks, plan=_room_plan(room), active_page='admin_factory_map'
+        battery_stacks=battery_stacks, plan=_room_plan(room), server_here=_server_room_id() == room.id, active_page='admin_factory_map'
     )
 
 
@@ -31706,6 +31778,7 @@ def admin_factory_map_room_data(room_id):
     return jsonify({
         'ts': datetime.now().strftime('%H:%M:%S'), 'machines': by_machine, 'panels': by_panel,
         'convectors': by_convector, 'stacks': by_stack,
+        'server': _server_power() if _server_room_id() == room.id else None,
     })
 
 

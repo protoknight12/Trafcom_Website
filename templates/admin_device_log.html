@@ -19,6 +19,7 @@
 {% include 'partials/navbar.html' %}
 <main class="admin-container">
     <h3>Лог: {{ title }}</h3>
+    {% if kind == 'server' %}<p>Сега: <strong id="serverPower">—</strong> <span class="text-muted text-small">· част от консумацията на помещението, в което е сървърът</span></p>{% endif %}
     <p class="log-limits text-small">Последни:
         {% for n in limits %}<a href="{{ url_for('admin_device_log', kind=kind, id=ident, limit=n) }}" class="{{ 'on' if n == limit else '' }}">{{ n }}</a>{% endfor %}
         записа, най-новите отгоре.</p>
@@ -41,5 +42,16 @@
     {% endfor %}
 </main>
 <script src="{{ url_for('static', filename='js/energy_panel.js') }}"></script>
+{% if kind == 'server' %}
+<script src="{{ url_for('static', filename='js/poll.js') }}"></script>
+<script>
+    function pollServer() {
+        return fetch("{{ url_for('admin_server_power_data') }}").then(function (r) { return r.json(); }).then(function (s) {
+            document.getElementById('serverPower').textContent = s.online ? s.power + ' W (' + s.label + ')' : 'няма данни';
+        }).catch(function () {});
+    }
+    pollServer(); startPoll(pollServer, 5000);
+</script>
+{% endif %}
 </body>
 </html>

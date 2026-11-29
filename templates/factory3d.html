@@ -169,7 +169,7 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
             {% for label, url in [(_('Схема на разпределението'), url_for('admin_factory_map_overview')), (_('Карти на помещенията'), url_for('admin_factory_map')),
                                   (_('Сгради и помещения'), url_for('admin_buildings')), (_('Ел. табла'), url_for('admin_panels')), (_('Конвектори'), url_for('admin_convectors')),
                                   (_('Температурни сензори'), url_for('admin_temperature_sensors')), (_('Измерватели и консумация'), url_for('admin_power')),
-                                  (_('Мрежа'), url_for('admin_network')), (_('Батерийно стопанство'), url_for('admin_battery_cabinets')), (_('Машини и досиета'), url_for('list_machines')), (_('Камери'), url_for('admin_cameras')), (_('Термопомпа'), url_for('admin_heatpump'))] %}
+                                  (_('Мрежа'), url_for('admin_network')), (_('Батерийно стопанство'), url_for('admin_battery_cabinets')), (_('Машини и досиета'), url_for('list_machines')), (_('Камери'), url_for('admin_cameras')), (_('Термопомпа'), url_for('admin_heatpump')), (_('Сървър'), url_for('admin_device_log', kind='server'))] %}
             <button class="f3-btn" data-url="{{ url }}">{{ label }}</button>
             {% endfor %}
         </div>
@@ -444,7 +444,7 @@ MACHINES.forEach(m => {
     const cap = [m.no, m.name.replace(/^CNC\s+/, '')].filter(v => v != null && v !== '').join(' · ');   // "3 · верт. обр. център DMG DMU 75 monoblok"
     if (cap) label(cap, g.position.x, (m.elevation || 0) + m.height + 1.2, g.position.z, 0.9, machineLabels);
 });
-const EQ = { inverter: "{{ _('Инвертор') }}", battery: "{{ _('Батериен блок') }}", panel: "{{ _('Ел. табло') }}", convector: "{{ _('Конвектор') }}", sensor: "{{ _('Температурен сензор') }}", network: "{{ _('Мрежово устройство') }}", camera: "{{ _('Камера') }}", heatpump: "{{ _('Термопомпа') }}" };
+const EQ = { inverter: "{{ _('Инвертор') }}", battery: "{{ _('Батериен блок') }}", panel: "{{ _('Ел. табло') }}", convector: "{{ _('Конвектор') }}", sensor: "{{ _('Температурен сензор') }}", network: "{{ _('Мрежово устройство') }}", camera: "{{ _('Камера') }}", heatpump: "{{ _('Термопомпа') }}", server: "{{ _('Сървър') }}" };
 const CONVS = [];
 EQUIP.forEach(e => {
     tgt = layer(e.kind === 'network' ? 'network' : e.kind === 'camera' ? 'cam' : e.kind === 'convector' || e.kind === 'sensor' ? 'iot' : 'equip');
@@ -789,6 +789,7 @@ function showLive() {
             h.aussen != null ? "{{ _('външна') }} " + h.aussen + ' °C' : null].filter(Boolean).join(' · ');
         return;
     }
+    if (k === 'server') { const s = LIVE.server; e.textContent = s && s.online ? s.power + ' W' : '-'; return; }
     if (k === 'battery') { const b = (LIVE.batteries || {})[id]; e.textContent = b ? (b.soc != null ? b.soc + ' %' : '') + (b.power != null ? ' · ' + b.power + ' W' : '') : '-'; return; }
     const l = ((k === 'panel' ? LIVE.panels : LIVE.machines) || {})[id];
     e.textContent = l ? (l.online ? l.power + ' W' : "{{ _('измервателят не отговаря') }}") : "{{ _('няма измерватели') }}";
@@ -886,7 +887,7 @@ renderer.domElement.addEventListener('pointerup', e => {
     info.style.display = 'block';
 });
 const DEV_URL = { panel: id => '/admin/panels/' + id + '/schematic', convector: id => '/admin/convectors/' + id + '/edit', sensor: id => '/admin/temperature-sensors/' + id + '/edit',
-                  network: () => "{{ url_for('admin_network') }}", inverter: () => "{{ url_for('admin_power') }}", heatpump: () => "{{ url_for('admin_heatpump') }}", battery: () => "{{ url_for('admin_battery_cabinets') }}" };
+                  network: () => "{{ url_for('admin_network') }}", inverter: () => "{{ url_for('admin_power') }}", heatpump: () => "{{ url_for('admin_heatpump') }}", server: () => "{{ url_for('admin_device_log', kind='server') }}", battery: () => "{{ url_for('admin_battery_cabinets') }}" };
 function relatedLinks(m) {                                  // every animated connection that touches the picked object
     const mine = hallLinks().filter(l => [l.a, l.b].some(r => (m.equip ? r[0] === m.kind && r[1] === m.ref_id : r[0] === 'machine' && r[1] === m.id)));
     if (!mine.length) return;
@@ -922,7 +923,7 @@ function equipAdmin(m) {                                    // info panel of a p
             const d = await r.json().catch(() => ({})); if (!r.ok) alert(d.error || 'Грешка'); else { (LIVE.convectors = LIVE.convectors || {})[m.ref_id] = Object.assign(LIVE.convectors[m.ref_id] || { online: true }, { is_on: d.is_on }); showLive(); } };
         row.append(t);
     }
-    if ((m.ref_id || m.kind === 'heatpump') && DEV_URL[m.kind]) { const o = document.createElement('button'); o.className = 'btn'; o.type = 'button'; o.textContent = "⚙ {{ _('Управление') }}"; o.onclick = () => openDevice(DEV_URL[m.kind](m.ref_id)); row.append(o); }
+    if ((m.ref_id || m.kind === 'heatpump' || m.kind === 'server') && DEV_URL[m.kind]) { const o = document.createElement('button'); o.className = 'btn'; o.type = 'button'; o.textContent = m.kind === 'server' ? "📋 {{ _('Виж лог') }}" : "⚙ {{ _('Управление') }}";o.onclick = () => openDevice(DEV_URL[m.kind](m.ref_id)); row.append(o); }
     info.append(row); actions(m, 'equip', null, row);
 }
 function meterBox(m) {                                      // attached meters (IoT) + attach / detach from the map

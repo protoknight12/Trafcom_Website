@@ -165,6 +165,7 @@
                 <button class="btn" data-add="network" type="button">+ Мрежово устройство</button>
                 <button class="btn" data-add="camera" type="button">+ Камера</button>
                 <button class="btn" data-add="heatpump" type="button">+ Термопомпа</button>
+                <button class="btn" data-add="server" type="button">+ Сървър</button>
                 <button class="btn" data-add="wall" type="button">+ Стена</button>
                 <button class="btn" data-add="door" type="button">+ Врата</button>
                 <button class="btn" data-add="room" type="button">+ Помещение</button>
@@ -182,9 +183,9 @@ MACHINES.forEach(o => o._t = 'machine');   // the lists themselves come from the
 SHAPES.forEach(o => o._t = 'shape');
 EQUIP.forEach(o => o._t = 'equip');
 const COLORS = { laser: '#e07a2f', mill: '#3b82f6', lathe: '#14b8a6', press: '#a855f7', util: '#94a3b8' };
-const EQ_COLORS = { inverter: '#facc15', battery: '#22c55e', panel: '#ef4444', convector: '#fb923c', sensor: '#2dd4bf', network: '#38bdf8', camera: '#e879f9', heatpump: '#f97316' };
+const EQ_COLORS = { inverter: '#facc15', battery: '#22c55e', panel: '#ef4444', convector: '#fb923c', sensor: '#2dd4bf', network: '#38bdf8', camera: '#e879f9', heatpump: '#f97316', server: '#a78bfa' };
 const QK = k => k === 'convector' || k === 'sensor' ? ' q-iot' : k === 'network' ? ' q-net' : k === 'camera' ? ' q-cam' : '';   // layer class: IoT / network devices hide separately
-const EQ_ABBR = { inverter: 'И', battery: 'Б', panel: 'Т', convector: 'К', sensor: 'С', network: 'М', camera: 'К', heatpump: 'ТП' };
+const EQ_ABBR = { inverter: 'И', battery: 'Б', panel: 'Т', convector: 'К', sensor: 'С', network: 'М', camera: 'К', heatpump: 'ТП', server: 'СР' };
 const ROOM_COLORS = ['#60a5fa', '#34d399', '#f472b6', '#fbbf24', '#a78bfa'];
 const svg = document.getElementById('hl-svg'), NS = 'http://www.w3.org/2000/svg';
 const $ = id => document.getElementById(id);
@@ -691,6 +692,7 @@ const NEW = {
     network: eq('network', '', 0.45, 0.25, 0.1, 2.0),
     camera: eq('camera', '', 0.15, 0.15, 0.12, 4.0),
     heatpump: eq('heatpump', 'Термопомпа', 1.0, 0.8, 1.4, 0),
+    server: eq('server', 'Сървър', 0.45, 0.7, 0.09, 0),
     wall: { _t: 'shape', id: null, kind: 'wall', name: '', x: 2, z: 2, width: 4, depth: 0.4, height: 5, elevation: 0, floors: 1, room_id: null, label: '' },
     door: { _t: 'shape', id: null, kind: 'door', name: 'Врата', x: 2, z: 2, width: 4, depth: 0.15, height: 4, elevation: 0, floors: 1, room_id: null, label: 'Врата' },
     window: { _t: 'shape', id: null, kind: 'window', name: '', x: 2, z: 2, width: 3, depth: 0.3, height: 1.4, elevation: 3.3, floors: 1, model: null, rotation: 0, room_id: null, label: '' },

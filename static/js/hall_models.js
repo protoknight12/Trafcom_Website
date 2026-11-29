@@ -200,6 +200,10 @@ const EQUIPMENT = {
         box(g, w, h, d, 0, 0, 0, MAT.dark);
         for (let i = 0; i < 8; i++) box(g, w * 0.07, h * 0.25, 0.01, (i - 3.5) * w * 0.11, h * 0.5, d / 2 + 0.006, MAT.green);
     },
+    server(g, w, d, h) {                                       // rack server: steel case, a row of drive bays on the front
+        box(g, w, h, d, 0, 0, 0, MAT.steel);
+        for (let i = 0; i < 8; i++) box(g, w * 0.09, h * 0.7, 0.01, (i - 3.5) * w * 0.11, h * 0.15, d / 2 + 0.006, MAT.dark);
+    },
 };
 
 // ---------- props (HallShape kind 'fixture' with a model) ----------

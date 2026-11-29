@@ -2788,3 +2788,9 @@ msgstr "Meine Bibliothek"
 msgid "Изход"
 msgstr "Abmelden"
 
+
+msgid "Сървър"
+msgstr "Server"
+
+msgid "Виж лог"
+msgstr "Protokoll ansehen"

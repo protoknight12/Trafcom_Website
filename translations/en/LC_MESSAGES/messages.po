@@ -2747,3 +2747,9 @@ msgstr "My Library"
 msgid "Изход"
 msgstr "Log out"
 
+
+msgid "Сървър"
+msgstr "Server"
+
+msgid "Виж лог"
+msgstr "View log"
