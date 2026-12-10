@@ -270,3 +270,20 @@ def test_print_marks_lines_made_from_the_clients_material(ids):
     page = c.get(f'/admin/client-delivery-notes/{_issued_note_id(order_id)}/print').get_data(as_text=True)
     assert 'Ъгълник (с материал на клиента)' in page
     assert 'Планка (с материал на клиента)' not in page and 'Планка' in page
+
+
+def test_print_marks_per_line_when_one_detail_comes_from_both_materials(ids):
+    """Two order lines of ONE detail - 20 from our sheet, 4 ordered as the client's material - give two protocol
+    lines; only the 4-piece line gets the marker (owner's report 2026-12-10: protocol 26 marked both)."""
+    order_id = _order(ids, [('detail', ids['plain'], 20, 20, 11.59), ('detail', ids['plain'], 4, 4, 0.55)])
+    with flask_app.app_context():
+        item = OrderItem.query.filter_by(order_id=order_id, quantity_ordered=4).one()
+        item.own_material = True
+        db.session.commit()
+    c = _login('qa_admin')
+    _issue(c, order_id)
+    page = c.get(f'/admin/client-delivery-notes/{_issued_note_id(order_id)}/print').get_data(as_text=True)
+    assert page.count('Планка (с материал на клиента)') == 1
+    marked = page.index('Планка (с материал на клиента)')
+    plain = page.index('Планка</td>') if 'Планка</td>' in page else page.index('Планка<')
+    assert plain < marked   # the 20-piece line (first, our material) carries no marker

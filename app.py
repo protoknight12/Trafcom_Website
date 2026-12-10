@@ -14764,30 +14764,48 @@ def admin_client_delivery_note_print(note_id):
 
 
 def _note_client_material_targets(note):
-    """{(target_type, id)} of a client note's detail / product lines made from the CLIENT's material - printed
+    """{ClientDeliveryNoteItem.id} of a client note's detail / product lines made from the CLIENT's material - printed
     "(с материал на клиента)" on the protocol (owner's decision 2026-11-21; our material: nothing printed). A detail
     cut from its owner's stored lot (Detail.client_material) always; for a note issued from an order also a line
     ordered as "материал на клиента" (own_material) or cut from a client's lot (frozen consumed lot, else the line's
-    material), per order line / component."""
+    material), per order line / component. The flag is PER NOTE LINE (owner's report 2026-12-10: protocol 26 had two
+    lines of one detail, 20 from our sheet and 4 from the client's remnant, and both got the marker): a note line is
+    matched to the order lines / components of its detail or product - when they do not all agree, by quantity
+    (quantity_produced is what admin_order_issue() wrote on the line), then unit price; no match = no marker."""
     found = set()
-    for it in note.items:
-        if it.target_type == 'detail':
-            detail = db.session.get(Detail, it.target_id)
-            if detail and detail.client_material:
-                found.add(('detail', detail.id))
+    candidates = {}   # (target_type, id) -> [(quantity, unit_price, from the client's material)]
     order = Order.query.filter_by(issued_note_id=note.id).first()
     for item in (order.items if order else []):
         if item.components:
             for c in item.components:
                 lot = db.session.get(MaterialPrice, c.consumed_material_id) if c.consumed_material_id else (
                     c.detail.material if c.detail else None)
-                if c.detail_id and (item.own_material or (lot and lot.owner_client_id)):
-                    found.add(('detail', c.detail_id))
+                if c.detail_id:
+                    candidates.setdefault(('detail', c.detail_id), []).append(
+                        (c.quantity_produced, None, bool(item.own_material or (lot and lot.owner_client_id))))
             continue
         lot = db.session.get(MaterialPrice, item.consumed_material_id) if item.consumed_material_id else (
             _line_material(item, item.detail) if item.detail else None)
-        if item.own_material or (lot and lot.owner_client_id):
-            found.add(('detail', item.detail_id) if item.detail_id else ('product', item.product_id))
+        key = ('detail', item.detail_id) if item.detail_id else ('product', item.product_id)
+        candidates.setdefault(key, []).append(
+            (item.quantity_produced, item.unit_price, bool(item.own_material or (lot and lot.owner_client_id))))
+    for it in note.items:
+        if it.target_type == 'detail':
+            detail = db.session.get(Detail, it.target_id)
+            if detail and detail.client_material:
+                found.add(it.id)
+                continue
+        rows = candidates.get((it.target_type, it.target_id))
+        if not rows:
+            continue
+        flags = {flag for _, _, flag in rows}
+        if len(flags) > 1:
+            rows = [r for r in rows if r[0] == it.quantity] or []
+            if len({flag for _, _, flag in rows}) > 1:
+                rows = [r for r in rows if r[1] == it.unit_price]
+            flags = {flag for _, _, flag in rows}
+        if flags == {True}:
+            found.add(it.id)
     return found
 
 
