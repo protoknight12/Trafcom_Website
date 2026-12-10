@@ -1691,11 +1691,34 @@ class DeliveryNote(db.Model):
     # Names printed under Предал/Приел; NULL = the default (_note_signatures()).
     handed_by = db.Column(db.String(150), nullable=True)
     received_by = db.Column(db.String(150), nullable=True)
+    # Extra costs of a SUPPLIER note (транспорт, опаковка, разкрой ...; owner's request 2026-12-10): JSON list
+    # [{"name", "amount" (EUR), "lines": [DeliveryNoteItem ids]}], each spread over its lines by value - the
+    # share is DeliveryNoteItem.extra_cost and goes into the lot's landed price (_apply_delivery_note_items()).
+    extra_costs_json = db.Column(db.Text, nullable=True)
 
     supplier = db.relationship('Supplier')
     client = db.relationship('Client')
     created_by = db.relationship('User')
     items = db.relationship('DeliveryNoteItem', backref='delivery_note', cascade='all, delete-orphan', lazy=True)
+
+    @property
+    def extra_costs(self):
+        """The parsed extra_costs_json, [] when NULL or invalid."""
+        try:
+            costs = json.loads(self.extra_costs_json or '[]')
+        except (TypeError, ValueError):
+            return []
+        return [c for c in costs if isinstance(c, dict)] if isinstance(costs, list) else []
+
+    @property
+    def extra_costs_total(self):
+        total = 0.0
+        for c in self.extra_costs:
+            try:
+                total += float(c.get('amount') or 0)
+            except (TypeError, ValueError):
+                pass
+        return round(total, 2)
 
     @property
     def number(self):
@@ -1734,6 +1757,9 @@ class DeliveryNoteItem(db.Model):
     # REAL weight of the whole line (kg, from the supplier's invoice) when the user chose that basis on a
     # material line; NULL = the computed weight (material_stock_kg). See _apply_delivery_note_items().
     weight_kg = db.Column(db.Float, nullable=True)
+    # This line's share of ALL the note's extra costs (DeliveryNote.extra_costs_json), EUR for the whole line;
+    # NULL/0 = none. unit_price stays the invoice price - see delivery_item_landed_price().
+    extra_cost = db.Column(db.Float, nullable=True)
     __table_args__ = (db.Index('ix_delivery_note_item_target', 'target_type', 'target_id'),)
 
 
@@ -7249,24 +7275,43 @@ def delivery_item_remnant_text(item, places=3):
     return material_qty_text(m, item.remnant_qty, places=places) if m else num3(item.remnant_qty, places)
 
 
+def _priced_units(quantity, price_unit, height):
+    """How many priced units a delivery line of `quantity` stock units is: bars of `height` mm for a linear ('m')
+    line with a length, else the quantity itself."""
+    return quantity * 1000 / height if price_unit == 'm' and height else quantity
+
+
+def _delivery_item_priced_units(item):
+    m = _delivery_item_material(item)
+    # a client note line has no own length: priced per stock unit
+    return _priced_units(item.quantity, material_price_unit(m.type) if m else None, getattr(item, 'height', None))
+
+
 def delivery_item_line_total(item):
     """Value of a supplier delivery-note line. unit_price is the price of ONE priced unit - a sheet, a piece, or for a
     linear line one BAR of the line's length - while quantity is in stock units (metres for linear stock), so a
     linear line is bars x unit_price (same rule as dnPrice in admin_delivery_notes.html)."""
     if item.unit_price is None:
         return 0
-    m = _delivery_item_material(item)
-    units = item.quantity
-    height = getattr(item, 'height', None)   # a client note line has no own length: priced per stock unit
-    if m and material_price_unit(m.type) == 'm' and height:
-        units = item.quantity * 1000 / height
-    return units * item.unit_price
+    return _delivery_item_priced_units(item) * item.unit_price
+
+
+def delivery_item_landed_price(item):
+    """Price of one priced unit with the line's share of the note's extra costs (DeliveryNoteItem.extra_cost) -
+    what the lot was priced at. None without an invoice price; the invoice price itself when there is no share."""
+    if item.unit_price is None:
+        return None
+    extra = getattr(item, 'extra_cost', None)
+    units = _delivery_item_priced_units(item)
+    if not extra or not units:
+        return item.unit_price
+    return round(item.unit_price + extra / units, 3)
 
 
 def delivery_note_total(note):
-    """Total of a supplier or client delivery note without VAT (lines without a price count 0), rounded to the cent -
-    shown in both notes lists; the print pages add their lines the same way."""
-    return round(sum(delivery_item_line_total(it) for it in note.items), 2)
+    """Total of a supplier or client delivery note without VAT (lines without a price count 0) plus a supplier
+    note's extra costs, rounded to the cent - shown in both notes lists and on the print pages."""
+    return round(sum(delivery_item_line_total(it) for it in note.items) + getattr(note, 'extra_costs_total', 0), 2)
 
 
 app.jinja_env.filters['kg'] = kg_text
@@ -7279,6 +7324,7 @@ app.jinja_env.globals['catalog_numbers_for'] = catalog_numbers_for
 app.jinja_env.globals['delivery_item_qty_text'] = delivery_item_qty_text
 app.jinja_env.globals['delivery_item_remnant_text'] = delivery_item_remnant_text
 app.jinja_env.globals['delivery_item_line_total'] = delivery_item_line_total
+app.jinja_env.globals['delivery_item_landed_price'] = delivery_item_landed_price
 app.jinja_env.globals['delivery_note_total'] = delivery_note_total
 app.jinja_env.filters['num3'] = num3
 app.jinja_env.filters['num2'] = num2
@@ -12640,8 +12686,8 @@ def admin_material_history(material_id):
          'direction': 'in', 'quantity': item.quantity,
          'party': (item.delivery_note.client.name if item.delivery_note.client_id and item.delivery_note.client
                    else item.delivery_note.supplier.name if item.delivery_note.supplier else '-'),
-         'note_number': item.delivery_note.note_number, 'unit_price': item.unit_price, 'notes': item.notes,
-         'url': url_for('admin_delivery_note_print', note_id=item.delivery_note.id)}
+         'note_number': item.delivery_note.note_number, 'unit_price': delivery_item_landed_price(item),
+         'notes': item.notes, 'url': url_for('admin_delivery_note_print', note_id=item.delivery_note.id)}
         for item in incoming
     ] + [
         {'date': item.client_delivery_note.note_date or to_local(item.client_delivery_note.created_at).date(),
@@ -13799,8 +13845,17 @@ def admin_delivery_notes():
                 row['name'] = target.name
             rows.append(row)
         note_rows[note.id] = rows
+    # Each note's extra costs in the form's shape: lines = indexes into note_rows[note.id] (gone lines dropped)
+    note_extra_costs = {}
+    for note in notes:
+        index_of = {it.id: i for i, it in enumerate(note.items)}
+        note_extra_costs[note.id] = [
+            {'name': c.get('name') or '', 'amount': c.get('amount'),
+             'lines': [index_of[i] for i in (c.get('lines') or []) if i in index_of]}
+            for c in note.extra_costs]
     return render_template(
         'admin_delivery_notes.html', suppliers=suppliers, clients=clients, notes=notes, note_rows=note_rows,
+        note_extra_costs=note_extra_costs,
         materials=materials, history_materials=_notes_materials(notes, materials), details=details, products=products, services=services,
         materials_data=materials_data, details_data=details_data, products_data=products_data,
         active_page='admin_delivery_notes'
@@ -13878,7 +13933,8 @@ def create_delivery_note():
     db.session.add(note)
     db.session.flush()
 
-    added_any, log_parts, log_detail_lines, rejected = _apply_delivery_note_items(note, items)
+    added_any, log_parts, log_detail_lines, rejected = _apply_delivery_note_items(
+        note, items, extra_costs=_delivery_note_form_extra_costs())
     if not added_any:
         db.session.rollback()
         flash('Няма валидни артикули за добавяне.', 'danger')
@@ -13916,7 +13972,8 @@ def edit_delivery_note(note_id):
         return redirect(url_for('admin_delivery_notes'))
 
     _lock_numbering('erp')  # before any stock row - see create_delivery_note()
-    kept = {it.id: {'type': it.target_type, 'target_id': it.target_id, 'unit_price': it.unit_price}
+    kept = {it.id: {'type': it.target_type, 'target_id': it.target_id, 'unit_price': it.unit_price,
+                    'landed': delivery_item_landed_price(it)}
             for it in note.items}
     touched = _note_targets(note.items)  # new lines only add stock; taking the old ones back can go below zero
     old_lines = _reverse_note_items(note.items, sign=1)
@@ -13924,7 +13981,8 @@ def edit_delivery_note(note_id):
     # posted party is ignored, only number and date change.
     _set_delivery_note_header(note, 'client_id' if note.client_id else 'supplier_id', lock_party=bool(note.client_id))
 
-    added_any, log_parts, log_detail_lines, rejected = _apply_delivery_note_items(note, items, kept)
+    added_any, log_parts, log_detail_lines, rejected = _apply_delivery_note_items(
+        note, items, kept, extra_costs=_delivery_note_form_extra_costs())
     if not added_any:
         db.session.rollback()
         flash('Няма валидни артикули - разписката не е променена.', 'danger')
@@ -13992,6 +14050,75 @@ def _delivery_note_form_items():
     except (TypeError, ValueError):
         return []
     return items if isinstance(items, list) else []
+
+
+def _delivery_note_form_extra_costs():
+    """extra_costs_json of the delivery-note form: [{name, amount, lines: [0-based indexes into items_json]}];
+    missing/invalid -> []. Validated by _allocate_extra_costs()."""
+    try:
+        costs = json.loads(request.form.get('extra_costs_json', ''))
+    except (TypeError, ValueError):
+        return []
+    return costs if isinstance(costs, list) else []
+
+
+def _extra_cost_parts(cost, line_values):
+    """(name, amount, [valid line indexes]) of one posted extra cost, or None when it cannot be spread: no name,
+    amount <= 0, or no index of a line that became an item (a key of line_values)."""
+    if not isinstance(cost, dict):
+        return None
+    name = str(cost.get('name') or '').strip()
+    try:
+        amount = round(float(cost.get('amount')), 3)
+    except (TypeError, ValueError):
+        return None
+    if not name or not math.isfinite(amount) or amount <= 0:
+        return None
+    lines = []
+    for raw in cost.get('lines') or []:
+        try:
+            idx = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if idx in line_values and idx not in lines:
+            lines.append(idx)
+    return (name, amount, lines) if lines else None
+
+
+def _allocate_extra_costs(costs, line_values, line_qtys, warnings=None):
+    """Spreads each extra cost over its lines: {line index: share in EUR}, summed across costs.
+
+    line_values / line_qtys: {index: value} / {index: quantity} of the lines that became items (a list works too) -
+    the value is priced units x invoice unit price (delivery_item_line_total()). A cost goes proportionally to its
+    lines' values, by quantity when all of them are 0. Shares are rounded to 3 decimals and the rounding rest goes to
+    the line with the largest share, so a cost's shares add up to its amount. A cost with no name, amount <= 0 or no
+    valid line is skipped and a Bulgarian sentence appended to `warnings`."""
+    if isinstance(line_values, list):
+        line_values = dict(enumerate(line_values))
+    if isinstance(line_qtys, list):
+        line_qtys = dict(enumerate(line_qtys))
+    shares = {}
+    for cost in costs or []:
+        parts = _extra_cost_parts(cost, line_values)
+        if not parts:
+            if warnings is not None:
+                label = str(cost.get('name') or '').strip() if isinstance(cost, dict) else ''
+                warnings.append(f'Допълнителният разход "{label or "-"}" не беше записан '
+                                f'(липсва име, сума над 0 или ред, върху който да се разпредели).')
+            continue
+        _, amount, lines = parts
+        weights = {i: max(line_values.get(i) or 0, 0) for i in lines}
+        if not sum(weights.values()):
+            weights = {i: max(line_qtys.get(i) or 0, 0) for i in lines}
+        total = sum(weights.values())
+        if not total:
+            weights, total = {i: 1 for i in lines}, len(lines)
+        part = {i: round(amount * w / total, 3) for i, w in weights.items()}
+        biggest = max(part, key=part.get)
+        part[biggest] = round(part[biggest] + amount - sum(part.values()), 3)
+        for i, share in part.items():
+            shares[i] = round(shares.get(i, 0) + share, 3)
+    return shares
 
 
 def _delivery_note_kind_label(note):
@@ -14082,64 +14209,98 @@ def _negative_client_lots_refusal(touched, endpoint, details=True):
     return redirect(url_for(endpoint))
 
 
-def _apply_delivery_note_items(note, items, kept=None):
+def _delivery_row_fields(row, client_note):
+    """The validated fields of one items_json row of a delivery-note form, None for a row that is skipped (unknown
+    type, no name, quantity <= 0). A receipt from a client (client_note) is not a purchase: no price is recorded.
+    'units' = priced units (_priced_units()), 'value' = units x unit_price (0 without a price)."""
+    if not isinstance(row, dict):
+        return None
+    item_type = row.get('type')
+    if item_type not in DELIVERY_NOTE_TARGET_MODELS:
+        return None
+    name = (row.get('name') or '').strip()
+    if not name:
+        return None
+    try:
+        quantity = float(row.get('qty', 0))
+    except (TypeError, ValueError):
+        return None
+    if quantity <= 0:
+        return None
+
+    def _optional_float(key):
+        raw = row.get(key)
+        try:
+            return float(raw) if raw not in (None, '') else None
+        except (TypeError, ValueError):
+            return None
+
+    components = {}  # detail_id -> quantity, merging duplicates; malformed/unknown entries are just skipped
+    for comp in (row.get('components') or []):
+        if not isinstance(comp, dict):
+            continue
+        try:
+            comp_detail_id = int(comp.get('detail_id'))
+            comp_quantity = int(comp.get('quantity'))
+        except (TypeError, ValueError):
+            continue
+        if comp_quantity < 1 or not Detail.query.get(comp_detail_id):
+            continue
+        components[comp_detail_id] = components.get(comp_detail_id, 0) + comp_quantity
+
+    material_type = (row.get('material_type') or 'sheets').strip()
+    height = _optional_float('height')
+    unit_price = None if client_note else _optional_float('unit_price')
+    units = _priced_units(quantity, material_price_unit(material_type) if item_type == 'material' else None, height)
+    return {
+        'item_type': item_type, 'name': name, 'quantity': quantity, 'unit_price': unit_price,
+        'width': _optional_float('width'), 'height': height, 'thickness': _optional_float('thickness'),
+        'brand': (row.get('brand') or '').strip() or None,
+        'notes': (row.get('notes') or '').strip() or None,
+        'material_key': (row.get('material_key') or '').strip() or None,
+        'cost_per_m2': _optional_float('cost_per_m2'),
+        'cutting_speed_mm_per_min': _optional_float('cutting_speed_mm_per_min'),
+        'pierce_rate_per_min': _optional_float('pierce_rate_per_min'),
+        'material_type': material_type, 'components': components,
+        'weight_kg': _optional_float('weight_kg') if item_type == 'material' else None,
+        'units': units, 'value': units * unit_price if unit_price else 0,
+    }
+
+
+def _apply_delivery_note_items(note, items, kept=None, extra_costs=None):
     """The line loop behind create_delivery_note()/edit_delivery_note() - see
     create_delivery_note() for the items_json shape; on edit, a row may also
-    carry item_id (an old line, described in `kept`)."""
+    carry item_id (an old line, described in `kept`, incl. its 'landed' price).
+
+    extra_costs ([{name, amount, lines: [indexes into items]}], supplier notes only) are spread over the valid
+    rows by _allocate_extra_costs(): a row's share goes into DeliveryNoteItem.extra_cost and its LANDED unit price
+    (invoice price + share / priced units) is what prices the lot; DeliveryNoteItem.unit_price stays the invoice
+    price. note.extra_costs_json is rewritten with the item ids."""
     kept = kept or {}
     item_type_labels = {'material': 'материал', 'detail': 'детайл', 'product': 'продукт'}
     added_any = False
     log_parts = []
     log_detail_lines = []
     rejected = []  # Bulgarian sentences for lines the matcher refused
-    for row in items:
-        if not isinstance(row, dict):
-            continue
-        item_type = row.get('type')
-        if item_type not in DELIVERY_NOTE_TARGET_MODELS:
-            continue
-        name = (row.get('name') or '').strip()
-        if not name:
-            continue
-        try:
-            quantity = float(row.get('qty', 0))
-        except (TypeError, ValueError):
-            continue
-        if quantity <= 0:
-            continue
-
-        def _optional_float(key):
-            raw = row.get(key)
-            try:
-                return float(raw) if raw not in (None, '') else None
-            except (TypeError, ValueError):
-                return None
-
-        # A receipt from a client is not a purchase: no price is recorded.
-        unit_price = None if note.client_id else _optional_float('unit_price')
-        width = _optional_float('width')
-        height = _optional_float('height')
-        thickness = _optional_float('thickness')
-        brand = (row.get('brand') or '').strip() or None
-        notes = (row.get('notes') or '').strip() or None
-        material_key = (row.get('material_key') or '').strip() or None
-        cost_per_m2 = _optional_float('cost_per_m2')
-        cutting_speed_mm_per_min = _optional_float('cutting_speed_mm_per_min')
-        pierce_rate_per_min = _optional_float('pierce_rate_per_min')
-        material_type = (row.get('material_type') or 'sheets').strip()
-
-        components = {}  # detail_id -> quantity, merging duplicates; malformed/unknown entries are just skipped
-        for comp in (row.get('components') or []):
-            if not isinstance(comp, dict):
-                continue
-            try:
-                comp_detail_id = int(comp.get('detail_id'))
-                comp_quantity = int(comp.get('quantity'))
-            except (TypeError, ValueError):
-                continue
-            if comp_quantity < 1 or not Detail.query.get(comp_detail_id):
-                continue
-            components[comp_detail_id] = components.get(comp_detail_id, 0) + comp_quantity
+    parsed = {}
+    for idx, row in enumerate(items):
+        fields = _delivery_row_fields(row, bool(note.client_id))
+        if fields:
+            parsed[idx] = fields
+    if note.client_id:
+        extra_costs = []   # a receipt from a client is not a purchase - no prices, no costs
+    shares = _allocate_extra_costs(extra_costs, {i: f['value'] for i, f in parsed.items()},
+                                   {i: f['quantity'] for i, f in parsed.items()}, rejected)
+    created = {}   # row index -> DeliveryNoteItem
+    for idx, f in parsed.items():
+        row = items[idx]
+        item_type, name, quantity, unit_price = f['item_type'], f['name'], f['quantity'], f['unit_price']
+        width, height, thickness, brand, notes = f['width'], f['height'], f['thickness'], f['brand'], f['notes']
+        material_key = f['material_key']
+        share = shares.get(idx) or 0
+        landed = unit_price
+        if unit_price is not None and share and f['units']:
+            landed = round(unit_price + share / f['units'], 3)
 
         target = None
         old = kept.get(row.get('item_id'))
@@ -14148,49 +14309,70 @@ def _apply_delivery_note_items(note, items, kept=None):
             # still the same catalog row? (the line's pick may have been changed)
             if target and (target.key != material_key if item_type == 'material' else target.name != name):
                 target = None
-            if target and item_type == 'material' and unit_price is not None and unit_price != old['unit_price']:
+            if (target and item_type == 'material' and landed is not None
+                    and landed != old.get('landed', old['unit_price'])):
                 used_elsewhere = DeliveryNoteItem.query.filter(
                     DeliveryNoteItem.target_type == 'material', DeliveryNoteItem.target_id == target.id,
                     DeliveryNoteItem.delivery_note_id != note.id).count()
                 if used_elsewhere:
                     target = None  # the lot's price belongs to other deliveries too - normal lot split
                 else:
-                    derived = _cost_per_m2_from_unit_price(target.type, unit_price, width, height)
-                    target.cost_per_m2 = round(derived if derived is not None else unit_price, 3)
-                    target.price_per_unit = unit_price
+                    derived = _cost_per_m2_from_unit_price(target.type, landed, width, height)
+                    target.cost_per_m2 = round(derived if derived is not None else landed, 3)
+                    target.price_per_unit = landed
         if target is None:
             target = _find_or_create_delivery_target(
-                item_type, name, brand, width, height, thickness, unit_price, material_key,
-                cost_per_m2=cost_per_m2, cutting_speed_mm_per_min=cutting_speed_mm_per_min, pierce_rate_per_min=pierce_rate_per_min,
-                components=components, material_type=material_type, notes=notes,
+                item_type, name, brand, width, height, thickness, landed, material_key,
+                cost_per_m2=f['cost_per_m2'], cutting_speed_mm_per_min=f['cutting_speed_mm_per_min'],
+                pierce_rate_per_min=f['pierce_rate_per_min'],
+                components=f['components'], material_type=f['material_type'], notes=notes,
                 owner_client_id=note.client_id
             )
         if not target:
+            # ponytail: the costs were spread before the matcher ran, so a refused row's share is lost with it;
+            # re-entering the line fixes it.
             rejected.append(f'Редът "{name}" не беше записан (липсват данни за нов материал).')
             continue
 
         # "Реално (по фактура)": the invoice weight of the whole line (owner's decision 2026-11-19). With
         # set_lot_weight it becomes the lot's real weight per STOCK unit (one sheet / metre / piece) - not for
         # a sheet lot without a size (there weight_kg means a whole sheet, the stock unit is m²).
-        weight_kg = _optional_float('weight_kg') if item_type == 'material' else None
+        weight_kg = f['weight_kg']
         weight_kg = round(weight_kg, 3) if weight_kg and weight_kg > 0 else None
         if weight_kg and row.get('set_lot_weight') and (
                 material_price_unit(target.type) != 'm2' or _material_sheet_area_m2(target)):
             target.weight_kg = round(weight_kg / quantity, 3)
 
         description = target.display_name if item_type == 'material' else target.name
-        db.session.add(DeliveryNoteItem(
+        line = DeliveryNoteItem(
             delivery_note_id=note.id, target_type=item_type, target_id=target.id,
             description_snapshot=description, quantity=quantity, unit_price=unit_price,
             notes=notes,
             width=width, height=height, thickness=thickness, brand=brand, weight_kg=weight_kg,
-        ))
+            extra_cost=share or None,
+        )
+        db.session.add(line)
+        created[idx] = line
         _bump_stock(target, quantity)
         added_any = True
         log_parts.append(f'{item_type_labels.get(item_type, item_type)} "{description}" +{quantity:g} (нова наличност {target.stock_quantity:g})')
         price_note = f', цена {unit_price:g} €' if unit_price is not None else ''
+        if price_note and share:
+            price_note += f' (+{share:g} € разходи)'
         notes_note = f', бележка: {row.get("notes")}' if (row.get('notes') or '').strip() else ''
         log_detail_lines.append(f'{item_type_labels.get(item_type, item_type)} "{description}": +{quantity:g} бр. → нова наличност {target.stock_quantity:g}{price_note}{notes_note}')
+
+    db.session.flush()   # item ids for extra_costs_json
+    stored = []
+    for cost in extra_costs or []:
+        parts = _extra_cost_parts(cost, parsed)
+        if not parts:
+            continue   # already reported by _allocate_extra_costs()
+        cost_name, amount, lines = parts
+        ids = [created[i].id for i in lines if i in created]
+        stored.append({'name': cost_name, 'amount': amount, 'lines': ids})
+        log_detail_lines.append(f'Допълнителен разход "{cost_name}": {amount:.2f} € върху {len(ids)} реда')
+    note.extra_costs_json = json.dumps(stored, ensure_ascii=False) if stored else None
     return added_any, log_parts, log_detail_lines, rejected
 
 

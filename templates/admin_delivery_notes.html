@@ -279,7 +279,36 @@
                 </table>
             </div>
 
+            <div id="dnExtrasSection" style="margin-top: 20px;">
+                <h4 style="margin: 0 0 4px;">Допълнителни разходи</h4>
+                <p class="text-muted text-small" style="margin: 0 0 10px;">Транспорт, опаковка, разкрой... Разпределят се пропорционално на стойността върху избраните редове и влизат в доставната цена на материала.</p>
+                <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;">
+                    <div class="form-group" style="flex: 2 1 200px;">
+                        <label for="dn_extra_name">Разход</label>
+                        <input type="text" id="dn_extra_name" placeholder="напр. Транспорт">
+                    </div>
+                    <div class="form-group" style="flex: 1 1 120px;">
+                        <label for="dn_extra_amount">Сума (€)</label>
+                        <input type="number" id="dn_extra_amount" min="0" step="0.01" placeholder="Сума (€)">
+                    </div>
+                    <div class="form-group" style="flex: 3 1 260px;">
+                        <label>Върху редове <a href="#" id="dnExtraToggle" class="text-small" style="margin-left: 8px;">всички / нито един</a></label>
+                        <div id="dn_extra_lines" class="text-small"></div>
+                    </div>
+                    <div class="form-group" style="flex: 0 0 auto;">
+                        <button type="button" class="btn-secondary" id="dnAddExtraBtn" style="padding: 12px 20px;">+ Добави разход</button>
+                    </div>
+                </div>
+                <div class="table-responsive" style="margin-top: 10px;">
+                    <table class="data-table" id="dnExtrasTable">
+                        <thead><tr><th>Разход</th><th>Върху редове</th><th class="text-right">Сума</th><th class="text-right">Действие</th></tr></thead>
+                        <tbody id="dnExtrasBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
             <input type="hidden" name="items_json" id="itemsJsonInput">
+            <input type="hidden" name="extra_costs_json" id="extraCostsJsonInput">
             <button type="submit" class="btn-submit" style="width: 100%; margin-top: 16px;" id="submitNoteBtn" data-dialog-submit data-edit-label="Запази промените и преизчисли наличности" disabled>Запази разписка и обнови наличности</button>
         </form>
     </section>
@@ -534,6 +563,8 @@
     const DETAILS = {{ details_data|tojson }};
     const PRODUCTS = {{ products_data|tojson }};
     let dnItems = [];
+    let dnExtraEditing = null;
+    let dnExtras = [];   // [{name, amount, lines: [indexes into dnItems]}]
     let dnProductComponents = [];
 
     // Receipt party: supplier (priced purchase) or client (their property, no price).
@@ -547,6 +578,8 @@
         document.getElementById('dn_client_group').style.display = isClient ? '' : 'none';
         document.getElementById(isClient ? 'supplier_id' : 'client_id').value = '';
         document.getElementById('dn_price_group').style.display = isClient ? 'none' : '';
+        document.getElementById('dnExtrasSection').style.display = isClient ? 'none' : '';
+        if (isClient) { dnExtras = []; stopDnExtraEdit(); renderDnTable(); }
         if (isClient) document.getElementById('dn_price').value = '';
         if (typeof dnPrice !== 'undefined') dnPrice.refresh();
     }
@@ -1123,6 +1156,11 @@
 
     function removeDnRow(index) {
         dnItems.splice(index, 1);
+        dnExtras.forEach(function (x) {
+            x.lines = x.lines.filter(function (i) { return i !== index; }).map(function (i) { return i > index ? i - 1 : i; });
+        });
+        dnExtras = dnExtras.filter(function (x) { return x.lines.length; });
+        stopDnExtraEdit();
         stopDnRowEdit();
         renderDnTable();
     }
@@ -1167,6 +1205,7 @@
     // The note dialog opens either empty ("+ Нова ...") or with a recorded
     // note's lines (its "Редактирай" carries data-note-id).
     const NOTE_ROWS = {{ note_rows|tojson }};
+    const NOTE_EXTRAS = {{ (note_extra_costs or {})|tojson }};
     document.addEventListener('dialog-open', function (e) {
         if (e.target.id !== 'deliveryNoteSection-dialog') return;
         const noteId = e.detail.button.dataset.noteId;
@@ -1177,6 +1216,8 @@
         document.querySelectorAll('input[name="dn_party"]').forEach(function (r) { r.disabled = !!noteId; });
         document.getElementById('client_id').disabled = !!noteId;
         document.getElementById('supplier_id').disabled = wasClient;
+        dnExtras = noteId ? JSON.parse(JSON.stringify(NOTE_EXTRAS[noteId] || [])) : [];
+        stopDnExtraEdit();
         applyDnParty();
         stopDnRowEdit();
         renderDnTable();
@@ -1199,8 +1240,108 @@
         const unit = (MATERIAL_TYPES[item.material_type] || {}).unit || 'm2';
         return MaterialKg.qtyText(item.qty, { unit: unit, width: item.width, length: item.height });
     }
+    // Display mirror of the server's allocation: each cost split over its lines by line value
+    // (by qty when all are 0), 3 decimals, rounding remainder on the largest share.
+    function dnExtraShares() {
+        const shares = dnItems.map(function () { return 0; });
+        dnExtras.forEach(function (x) {
+            const idx = x.lines.filter(function (i) { return dnItems[i]; });
+            if (!idx.length) return;
+            let w = idx.map(function (i) { return dnLineTotal(dnItems[i]); });
+            if (!w.some(function (v) { return v > 0; })) w = idx.map(function (i) { return dnItems[i].qty || 0; });
+            let sum = w.reduce(function (a, b) { return a + b; }, 0);
+            if (!(sum > 0)) { w = idx.map(function () { return 1; }); sum = idx.length; }
+            const part = w.map(function (v) { return Math.round(x.amount * v / sum * 1000) / 1000; });
+            const rest = Math.round((x.amount - part.reduce(function (a, b) { return a + b; }, 0)) * 1000) / 1000;
+            let big = 0;
+            part.forEach(function (v, k) { if (v > part[big]) big = k; });
+            part[big] = Math.round((part[big] + rest) * 1000) / 1000;
+            idx.forEach(function (i, k) { shares[i] += part[k]; });
+        });
+        return shares;
+    }
+
+    function stopDnExtraEdit() {
+        dnExtraEditing = null;
+        document.getElementById('dnAddExtraBtn').textContent = '+ Добави разход';
+        document.getElementById('dn_extra_name').value = '';
+        document.getElementById('dn_extra_amount').value = '';
+    }
+    function renderDnExtras() {
+        const box = document.getElementById('dn_extra_lines');
+        const ticked = {};
+        box.querySelectorAll('input:checked').forEach(function (c) { ticked[c.value] = true; });
+        const fresh = box.children.length !== dnItems.length;   // lines changed: default all ticked
+        box.innerHTML = '';
+        dnItems.forEach(function (item, i) {
+            const lab = document.createElement('label');
+            lab.style.cssText = 'display: block; font-weight: normal;';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.value = i; cb.checked = fresh ? true : !!ticked[i];
+            lab.appendChild(cb);
+            lab.appendChild(document.createTextNode(' ' + item.name + ' (' + dnLineTotal(item).toFixed(2) + ' €)'));
+            box.appendChild(lab);
+        });
+        const body = document.getElementById('dnExtrasBody');
+        body.innerHTML = '';
+        if (!dnExtras.length) {
+            const tr = document.createElement('tr');
+            tr.appendChild(cell('Няма допълнителни разходи.', { className: 'text-center no-data' }));
+            tr.firstChild.colSpan = 4;
+            body.appendChild(tr);
+            return;
+        }
+        dnExtras.forEach(function (x, k) {
+            const tr = document.createElement('tr');
+            tr.appendChild(cell(x.name));
+            tr.appendChild(cell(x.lines.length === dnItems.length ? 'всички' : x.lines.map(function (i) { return dnItems[i] ? dnItems[i].name : ''; }).join(', ')));
+            tr.appendChild(cell(Number(x.amount).toFixed(2) + ' €', { className: 'text-right' }));
+            const td = document.createElement('td');
+            td.className = 'text-right';
+            td.style.whiteSpace = 'nowrap';
+            const ed = document.createElement('button');
+            ed.type = 'button'; ed.className = 'btn-secondary';
+            ed.style.cssText = 'padding: 6px 10px; font-size: 0.8rem; margin-right: 6px;';
+            ed.textContent = 'Редактирай';
+            ed.addEventListener('click', function () {
+                dnExtraEditing = k;
+                document.getElementById('dn_extra_name').value = x.name;
+                document.getElementById('dn_extra_amount').value = x.amount;
+                box.querySelectorAll('input').forEach(function (c) { c.checked = x.lines.indexOf(Number(c.value)) !== -1; });
+                document.getElementById('dnAddExtraBtn').textContent = 'Запази разхода';
+            });
+            td.appendChild(ed);
+            const rm = document.createElement('button');
+            rm.type = 'button'; rm.className = 'btn-delete';
+            rm.textContent = 'Премахни';
+            rm.addEventListener('click', function () { dnExtras.splice(k, 1); stopDnExtraEdit(); renderDnTable(); });
+            td.appendChild(rm);
+            tr.appendChild(td);
+            body.appendChild(tr);
+        });
+    }
+    document.getElementById('dnAddExtraBtn').addEventListener('click', function () {
+        const name = document.getElementById('dn_extra_name').value.trim();
+        const amount = Math.round(parseFloat(document.getElementById('dn_extra_amount').value) * 100) / 100;
+        const lines = Array.from(document.querySelectorAll('#dn_extra_lines input:checked')).map(function (c) { return Number(c.value); });
+        if (!name) { alert('Въведете име на разхода.'); return; }
+        if (!(amount > 0)) { alert('Въведете сума по-голяма от 0.'); return; }
+        if (!lines.length) { alert('Изберете поне един ред.'); return; }
+        const row = { name: name, amount: amount, lines: lines };
+        if (dnExtraEditing !== null) dnExtras[dnExtraEditing] = row; else dnExtras.push(row);
+        stopDnExtraEdit();
+        renderDnTable();
+    });
+    document.getElementById('dnExtraToggle').addEventListener('click', function (e) {
+        e.preventDefault();
+        const boxes = document.querySelectorAll('#dn_extra_lines input');
+        const all = Array.from(boxes).every(function (c) { return c.checked; });
+        boxes.forEach(function (c) { c.checked = !all; });
+    });
+
     function renderDnTable() {
         const body = document.getElementById('dnTableBody');
+        const shares = dnExtraShares();
         body.innerHTML = '';
 
         if (dnItems.length === 0) {
@@ -1212,7 +1353,14 @@
                 tr.appendChild(cell(TYPE_LABELS[item.type]));
                 tr.appendChild(cell(item.weight_kg != null ? dnQtyText(item) + ' (реално ' + item.weight_kg + ' кг)' : dnQtyText(item),
                                     { className: 'text-center' }));
-                tr.appendChild(cell(item.unit_price != null ? item.unit_price.toFixed(3).replace(/0$/, '') + ' €' : '-', { className: 'text-right' }));
+                const priceTd = cell(item.unit_price != null ? item.unit_price.toFixed(3).replace(/0$/, '') + ' €' : '-', { className: 'text-right' });
+                if (shares[idx] > 0) {
+                    const sm = document.createElement('div');
+                    sm.className = 'text-muted text-small';
+                    sm.textContent = '+' + shares[idx].toFixed(3) + ' € разходи';
+                    priceTd.appendChild(sm);
+                }
+                tr.appendChild(priceTd);
 
                 const params = [
                     item.width != null ? 'Ш: ' + item.width : null,
@@ -1251,13 +1399,17 @@
                 td.colSpan = 7;
                 td.className = 'text-right';
                 td.innerHTML = '<strong></strong> <span class="text-muted text-small">без ДДС</span>';
-                td.firstChild.textContent = 'Общо: ' + total.toFixed(2) + ' €';
+                const extraSum = Math.round(shares.reduce(function (a, b) { return a + b; }, 0) * 100) / 100;
+                td.firstChild.textContent = extraSum > 0
+                    ? 'Материали: ' + total.toFixed(2) + ' € + разходи: ' + extraSum.toFixed(2) + ' € = Общо: ' + (Math.round((total + extraSum) * 100) / 100).toFixed(2) + ' €'
+                    : 'Общо: ' + total.toFixed(2) + ' €';
                 tr.appendChild(td);
                 body.appendChild(tr);
             }
         }
 
         document.getElementById('submitNoteBtn').disabled = dnItems.length === 0;
+        renderDnExtras();
     }
 
     document.getElementById('deliveryNoteForm').addEventListener('submit', function (e) {
@@ -1266,6 +1418,7 @@
             alert('Моля добавете поне един артикул към разписката.');
             return;
         }
+        document.getElementById('extraCostsJsonInput').value = JSON.stringify(dnIsClientParty() ? [] : dnExtras);
         document.getElementById('itemsJsonInput').value = JSON.stringify(
             dnItems.map(function (c) {
                 return {

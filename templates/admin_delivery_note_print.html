@@ -50,6 +50,9 @@
         {% endif %}
     </div>
 
+    {% set extra_costs = note.extra_costs if priced else [] %}
+    {% set show_extra = priced and (note.items|selectattr('extra_cost')|list) %}
+    {% set line_no = {} %}
     <table class="doc-table">
         <thead>
         <tr>
@@ -62,12 +65,14 @@
             {% if priced %}
             <th class="num price">Ед. цена, EUR</th>
             <th class="num price">Стойност, EUR</th>
+            {% if show_extra %}<th class="num price">Разходи, EUR</th>{% endif %}
             {% endif %}
         </tr>
         </thead>
         <tbody>
         {% set ns = namespace(total=0) %}
         {% for item in note.items %}
+        {% set _ = line_no.update({item.id: loop.index}) %}
         {% set line_total = delivery_item_line_total(item) %}
         {% set ns.total = ns.total + line_total %}
         {% set mat = mats.get(item.target_id) if item.target_type == 'material' else none %}
@@ -86,14 +91,38 @@
             {% if priced %}
             <td class="num price">{{ item.unit_price|money if item.unit_price is not none else '' }}</td>
             <td class="num price">{{ line_total|money if item.unit_price is not none else '' }}</td>
+            {% if show_extra %}<td class="num price">{{ item.extra_cost|money if item.extra_cost else '' }}</td>{% endif %}
             {% endif %}
         </tr>
         {% endfor %}
         </tbody>
     </table>
 
+    {% if extra_costs %}
+    <table class="doc-table price" style="margin-top: 10px;">
+        <thead>
+        <tr>
+            <th class="idx">№</th>
+            <th>Допълнителни разходи</th>
+            <th>Върху редове</th>
+            <th class="num">Стойност, EUR</th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for cost in extra_costs %}
+        <tr>
+            <td class="idx">{{ loop.index }}</td>
+            <td>{{ cost.name }}</td>
+            <td>{% for i in cost.lines or [] if i in line_no %}{{ line_no[i] }}{{ ', ' if not loop.last }}{% endfor %}</td>
+            <td class="num">{{ (cost.amount or 0)|money }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
     {% if priced %}
-    {{ totals(ns.total) }}
+    {{ totals(ns.total + note.extra_costs_total) }}
     <div class="doc-notes price"><p>Единичните цени и стойностите са в EUR без ДДС.</p></div>
     {% endif %}
 
