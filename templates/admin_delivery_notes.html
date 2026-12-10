@@ -476,7 +476,7 @@
                             {%- if item.height %}{% set _ = params.append('Д: ' ~ (item.height|num3)) %}{% endif %}
                             {%- if item.thickness %}{% set _ = params.append('Деб: ' ~ (item.thickness|num3)) %}{% endif %}
                             {%- if params %} ({{ params|join(', ') }}){% endif %}
-                            {%- if item.unit_price %} @ {{ item.unit_price|price3 }} €{% endif %}
+                            {%- if item.unit_price %} @ {{ delivery_item_landed_price(item)|price3 }} €{% if item.extra_cost %} <span class="text-muted text-small">(по фактура {{ item.unit_price|price3 }} € + {{ item.extra_cost|price3 }} € разходи)</span>{% endif %}{% endif %}
                             {%- if item.notes %} - {{ item.notes }}{% endif %}
                         </div>
                         {% endfor %}
@@ -1353,11 +1353,19 @@
                 tr.appendChild(cell(TYPE_LABELS[item.type]));
                 tr.appendChild(cell(item.weight_kg != null ? dnQtyText(item) + ' (реално ' + item.weight_kg + ' кг)' : dnQtyText(item),
                                     { className: 'text-center' }));
-                const priceTd = cell(item.unit_price != null ? item.unit_price.toFixed(3).replace(/0$/, '') + ' €' : '-', { className: 'text-right' });
+                // Ед. цена = the price we work with: invoice price + the line's share of the extra costs per
+                // priced unit (delivery_item_landed_price() in app.py); the invoice price stays as a hint. A line
+                // without a typed price takes the picked lot's price on the server ("по партидата").
+                const fmt = function (v) { return v.toFixed(3).replace(/0$/, '') + ' €'; };
+                const linear = item.type === 'material' && (MATERIAL_TYPES[item.material_type] || {}).unit === 'm' && item.height;
+                const units = linear ? item.qty * 1000 / item.height : item.qty;
+                const landed = item.unit_price != null && shares[idx] > 0 && units
+                    ? Math.round((item.unit_price + shares[idx] / units) * 1000) / 1000 : item.unit_price;
+                const priceTd = cell(landed != null ? fmt(landed) : (shares[idx] > 0 ? 'по партидата' : '-'), { className: 'text-right' });
                 if (shares[idx] > 0) {
                     const sm = document.createElement('div');
                     sm.className = 'text-muted text-small';
-                    sm.textContent = '+' + shares[idx].toFixed(3) + ' € разходи';
+                    sm.textContent = (item.unit_price != null ? 'по фактура ' + fmt(item.unit_price) + ' ' : '') + '+' + shares[idx].toFixed(3) + ' € разходи';
                     priceTd.appendChild(sm);
                 }
                 tr.appendChild(priceTd);

@@ -51,7 +51,6 @@
     </div>
 
     {% set extra_costs = note.extra_costs if priced else [] %}
-    {% set show_extra = priced and (note.items|selectattr('extra_cost')|list) %}
     {% set line_no = {} %}
     <table class="doc-table">
         <thead>
@@ -65,7 +64,6 @@
             {% if priced %}
             <th class="num price">Ед. цена, EUR</th>
             <th class="num price">Стойност, EUR</th>
-            {% if show_extra %}<th class="num price">Разходи, EUR</th>{% endif %}
             {% endif %}
         </tr>
         </thead>
@@ -73,7 +71,8 @@
         {% set ns = namespace(total=0) %}
         {% for item in note.items %}
         {% set _ = line_no.update({item.id: loop.index}) %}
-        {% set line_total = delivery_item_line_total(item) %}
+        {# the price we work with: invoice price + the line's share of the extra costs (DeliveryNoteItem.extra_cost) #}
+        {% set line_total = delivery_item_line_total(item) + (item.extra_cost or 0) %}
         {% set ns.total = ns.total + line_total %}
         {% set mat = mats.get(item.target_id) if item.target_type == 'material' else none %}
         <tr>
@@ -89,9 +88,8 @@
             <td class="muted">{{ item.notes or '' }}</td>
             <td class="num">{{ delivery_item_qty_text(item, 2) }}{% if item.weight_kg %}<div class="muted" style="font-size: .85em;">реално {{ item.weight_kg|num2 }} кг</div>{% elif mat %}{% set kgt = material_stock_kg(mat, item.quantity)|kg(2)|trim %}{% if kgt %}<div class="muted" style="font-size: .85em;">{{ kgt }}</div>{% endif %}{% endif %}</td>
             {% if priced %}
-            <td class="num price">{{ item.unit_price|money if item.unit_price is not none else '' }}</td>
+            <td class="num price">{{ delivery_item_landed_price(item)|money if item.unit_price is not none else '' }}</td>
             <td class="num price">{{ line_total|money if item.unit_price is not none else '' }}</td>
-            {% if show_extra %}<td class="num price">{{ item.extra_cost|money if item.extra_cost else '' }}</td>{% endif %}
             {% endif %}
         </tr>
         {% endfor %}
@@ -103,7 +101,7 @@
         <thead>
         <tr>
             <th class="idx">№</th>
-            <th>Допълнителни разходи</th>
+            <th>Допълнителни разходи (включени в единичните цени)</th>
             <th>Върху редове</th>
             <th class="num">Стойност, EUR</th>
         </tr>
@@ -122,7 +120,7 @@
     {% endif %}
 
     {% if priced %}
-    {{ totals(ns.total + note.extra_costs_total) }}
+    {{ totals(ns.total) }}
     <div class="doc-notes price"><p>Единичните цени и стойностите са в EUR без ДДС.</p></div>
     {% endif %}
 

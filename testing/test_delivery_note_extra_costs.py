@@ -165,3 +165,23 @@ def test_print_and_list_pages(admin_client):
     html = admin_client.get(f'/admin/delivery-notes/{note.id}/print').get_data(as_text=True)
     assert 'Допълнителни разходи' in html and 'Транспорт до склада' in html
     assert admin_client.get('/admin/delivery-notes').status_code == 200
+
+
+def test_unpriced_line_takes_lot_price_then_costs(admin_client):
+    """A restock line with no typed price on a note WITH extra costs is priced from the picked lot
+    (owner's request 2026-12-10: the unit prices we work with include the costs), so the landed price
+    is lot price + share - not a lost share."""
+    _post(admin_client, [_sheet(2, 100)], [])
+    first = _note()
+    _post(admin_client, [_sheet(2, None)], [_cost('Транспорт', 20, [0])])
+    db.session.expire_all()
+    note = DeliveryNote.query.filter(DeliveryNote.id != first.id).one()
+    item = note.items[0]
+    assert item.unit_price == pytest.approx(100) and item.extra_cost == pytest.approx(20)
+    assert _lot_price(item) == pytest.approx(110)   # a new 110 € lot, the 100 € one untouched
+    assert db.session.get(MaterialPrice, first.items[0].target_id).price_per_unit == pytest.approx(100)
+    # without extra costs an unpriced restock line stays unpriced (unchanged rule)
+    _post(admin_client, [_sheet(1, None)], [])
+    db.session.expire_all()
+    newest = DeliveryNote.query.order_by(DeliveryNote.id.desc()).first()
+    assert newest.items[0].unit_price is None and newest.items[0].extra_cost is None

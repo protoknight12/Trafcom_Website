@@ -14209,10 +14209,12 @@ def _negative_client_lots_refusal(touched, endpoint, details=True):
     return redirect(url_for(endpoint))
 
 
-def _delivery_row_fields(row, client_note):
+def _delivery_row_fields(row, client_note, lot_price=False):
     """The validated fields of one items_json row of a delivery-note form, None for a row that is skipped (unknown
     type, no name, quantity <= 0). A receipt from a client (client_note) is not a purchase: no price is recorded.
-    'units' = priced units (_priced_units()), 'value' = units x unit_price (0 without a price)."""
+    'units' = priced units (_priced_units()), 'value' = units x unit_price (0 without a price).
+    lot_price (a note with extra costs): a material line with no typed price takes the picked lot's price_per_unit,
+    so the costs land on top of the known purchase price instead of being lost (owner's request 2026-12-10)."""
     if not isinstance(row, dict):
         return None
     item_type = row.get('type')
@@ -14251,13 +14253,18 @@ def _delivery_row_fields(row, client_note):
     material_type = (row.get('material_type') or 'sheets').strip()
     height = _optional_float('height')
     unit_price = None if client_note else _optional_float('unit_price')
+    material_key = (row.get('material_key') or '').strip() or None
+    if lot_price and unit_price is None and item_type == 'material' and material_key:
+        lot = MaterialPrice.query.filter_by(key=material_key).first()
+        if lot and lot.price_per_unit:
+            unit_price = lot.price_per_unit
     units = _priced_units(quantity, material_price_unit(material_type) if item_type == 'material' else None, height)
     return {
         'item_type': item_type, 'name': name, 'quantity': quantity, 'unit_price': unit_price,
         'width': _optional_float('width'), 'height': height, 'thickness': _optional_float('thickness'),
         'brand': (row.get('brand') or '').strip() or None,
         'notes': (row.get('notes') or '').strip() or None,
-        'material_key': (row.get('material_key') or '').strip() or None,
+        'material_key': material_key,
         'cost_per_m2': _optional_float('cost_per_m2'),
         'cutting_speed_mm_per_min': _optional_float('cutting_speed_mm_per_min'),
         'pierce_rate_per_min': _optional_float('pierce_rate_per_min'),
@@ -14283,8 +14290,9 @@ def _apply_delivery_note_items(note, items, kept=None, extra_costs=None):
     log_detail_lines = []
     rejected = []  # Bulgarian sentences for lines the matcher refused
     parsed = {}
+    has_costs = bool(extra_costs) and not note.client_id
     for idx, row in enumerate(items):
-        fields = _delivery_row_fields(row, bool(note.client_id))
+        fields = _delivery_row_fields(row, bool(note.client_id), lot_price=has_costs)
         if fields:
             parsed[idx] = fields
     if note.client_id:
