@@ -7308,6 +7308,21 @@ def delivery_item_landed_price(item):
     return round(item.unit_price + extra / units, 3)
 
 
+def delivery_item_extra_per_unit(item):
+    """The line's share of the note's extra costs per ONE priced unit - what delivery_item_landed_price() adds to
+    the invoice price; 0 without a share."""
+    extra = getattr(item, 'extra_cost', None)
+    units = _delivery_item_priced_units(item)
+    return round(extra / units, 3) if extra and units else 0
+
+
+def delivery_item_extra_percent(item):
+    """The line's share of the note's extra costs as % of all of them (its relative weight); 0 without a share."""
+    extra = getattr(item, 'extra_cost', None)
+    total = getattr(getattr(item, 'delivery_note', None), 'extra_costs_total', 0)
+    return round(extra / total * 100, 1) if extra and total else 0
+
+
 def delivery_note_total(note):
     """Total of a supplier or client delivery note without VAT (lines without a price count 0) plus a supplier
     note's extra costs, rounded to the cent - shown in both notes lists and on the print pages."""
@@ -7325,6 +7340,8 @@ app.jinja_env.globals['delivery_item_qty_text'] = delivery_item_qty_text
 app.jinja_env.globals['delivery_item_remnant_text'] = delivery_item_remnant_text
 app.jinja_env.globals['delivery_item_line_total'] = delivery_item_line_total
 app.jinja_env.globals['delivery_item_landed_price'] = delivery_item_landed_price
+app.jinja_env.globals['delivery_item_extra_per_unit'] = delivery_item_extra_per_unit
+app.jinja_env.globals['delivery_item_extra_percent'] = delivery_item_extra_percent
 app.jinja_env.globals['delivery_note_total'] = delivery_note_total
 app.jinja_env.filters['num3'] = num3
 app.jinja_env.filters['num2'] = num2

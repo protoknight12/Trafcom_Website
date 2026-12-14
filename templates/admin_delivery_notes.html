@@ -476,7 +476,7 @@
                             {%- if item.height %}{% set _ = params.append('Д: ' ~ (item.height|num3)) %}{% endif %}
                             {%- if item.thickness %}{% set _ = params.append('Деб: ' ~ (item.thickness|num3)) %}{% endif %}
                             {%- if params %} ({{ params|join(', ') }}){% endif %}
-                            {%- if item.unit_price %} @ {{ delivery_item_landed_price(item)|price3 }} €{% if item.extra_cost %} <span class="text-muted text-small">(по фактура {{ item.unit_price|price3 }} € + {{ item.extra_cost|price3 }} € разходи)</span>{% endif %}{% endif %}
+                            {%- if item.unit_price %} @ {{ delivery_item_landed_price(item)|price3 }} €{% if item.extra_cost %} <span class="text-muted text-small">(по фактура {{ item.unit_price|price3 }} € + {{ delivery_item_extra_per_unit(item)|price3 }} € разходи; общо {{ item.extra_cost|price3 }} € = {{ delivery_item_extra_percent(item)|num3 }} %)</span>{% endif %}{% endif %}
                             {%- if item.notes %} - {{ item.notes }}{% endif %}
                         </div>
                         {% endfor %}
@@ -1365,7 +1365,12 @@
                 if (shares[idx] > 0) {
                     const sm = document.createElement('div');
                     sm.className = 'text-muted text-small';
-                    sm.textContent = (item.unit_price != null ? 'по фактура ' + fmt(item.unit_price) + ' ' : '') + '+' + shares[idx].toFixed(3) + ' € разходи';
+                    // per priced unit, like the landed price; then the line's whole share and its weight among all costs
+                    const extraSum = shares.reduce(function (a, b) { return a + b; }, 0);
+                    const perUnit = units ? Math.round(shares[idx] / units * 1000) / 1000 : null;
+                    sm.textContent = (item.unit_price != null ? 'по фактура ' + fmt(item.unit_price) + ' ' : '')
+                        + (perUnit != null ? '+' + perUnit.toFixed(3) + ' € разходи; ' : '')
+                        + 'общо ' + shares[idx].toFixed(3) + ' € = ' + (extraSum ? (shares[idx] / extraSum * 100).toFixed(1) : '0') + ' %';
                     priceTd.appendChild(sm);
                 }
                 tr.appendChild(priceTd);

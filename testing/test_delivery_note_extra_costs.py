@@ -160,11 +160,19 @@ def test_invalid_cost_skipped_with_warning(admin_client):
 
 
 def test_print_and_list_pages(admin_client):
-    _post(admin_client, [_sheet(2, 100)], [_cost('Транспорт до склада', 20, [0])])
+    """The share next to a unit price is PER UNIT (owner's report 2026-12-14: the whole share of 24 sheets stood
+    next to the price of one); the whole share and its weight among all costs follow."""
+    _post(admin_client, [_sheet(2, 100), _sheet(1, 100)], [_cost('Транспорт до склада', 30, [0, 1])])
     note = _note()
+    i0, i1 = sorted(note.items, key=lambda i: i.id)
+    assert i0.extra_cost == pytest.approx(20) and appmod.delivery_item_extra_per_unit(i0) == pytest.approx(10)
+    assert appmod.delivery_item_extra_percent(i0) == pytest.approx(66.7)
+    assert appmod.delivery_item_extra_percent(i1) == pytest.approx(33.3)
     html = admin_client.get(f'/admin/delivery-notes/{note.id}/print').get_data(as_text=True)
     assert 'Допълнителни разходи' in html and 'Транспорт до склада' in html
-    assert admin_client.get('/admin/delivery-notes').status_code == 200
+    assert 'вкл. разходи 10.00' in html and 'вкл. разходи 20.00 (66.7 %)' in html
+    html = admin_client.get('/admin/delivery-notes').get_data(as_text=True)
+    assert 'по фактура 100.00 € + 10.00 € разходи; общо 20.00 € = 66.7 %' in html
 
 
 def test_unpriced_line_takes_lot_price_then_costs(admin_client):

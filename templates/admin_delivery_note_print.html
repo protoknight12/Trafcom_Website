@@ -88,8 +88,8 @@
             <td class="muted">{{ item.notes or '' }}</td>
             <td class="num">{{ delivery_item_qty_text(item, 2) }}{% if item.weight_kg %}<div class="muted" style="font-size: .85em;">реално {{ item.weight_kg|num2 }} кг</div>{% elif mat %}{% set kgt = material_stock_kg(mat, item.quantity)|kg(2)|trim %}{% if kgt %}<div class="muted" style="font-size: .85em;">{{ kgt }}</div>{% endif %}{% endif %}</td>
             {% if priced %}
-            <td class="num price">{{ delivery_item_landed_price(item)|money if item.unit_price is not none else '' }}</td>
-            <td class="num price">{{ line_total|money if item.unit_price is not none else '' }}</td>
+            <td class="num price">{{ delivery_item_landed_price(item)|money if item.unit_price is not none else '' }}{% if item.unit_price is not none and item.extra_cost %}<div class="muted" style="font-size: .85em;">вкл. разходи {{ delivery_item_extra_per_unit(item)|money }}</div>{% endif %}</td>
+            <td class="num price">{{ line_total|money if item.unit_price is not none else '' }}{% if item.unit_price is not none and item.extra_cost %}<div class="muted" style="font-size: .85em;">вкл. разходи {{ item.extra_cost|money }} ({{ delivery_item_extra_percent(item)|num2 }} %)</div>{% endif %}</td>
             {% endif %}
         </tr>
         {% endfor %}
