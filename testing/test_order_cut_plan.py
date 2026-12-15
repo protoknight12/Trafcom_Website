@@ -38,7 +38,7 @@ from werkzeug.security import generate_password_hash
 
 from app import (app as flask_app, db, User, Client, MaterialPrice, Detail, Product, Order, OrderItem,
                  OrderItemComponent, OrderMaterialReservation, OrderMaterialRemnant, OrderCutSheet, limiter,
-                 seed_material_types, num3)
+                 seed_material_types)
 
 
 @pytest.fixture
@@ -220,8 +220,8 @@ def test_remnant_is_decided_per_sheet(c, ids):
     item_a, item_b = _get(OrderItem, a_item), _get(OrderItem, b_item)
     assert item_a.material_consumed + item_b.material_consumed == pytest.approx(2)
     history = c.get(f'/admin/materials/{ids["ours"]}/history').get_data(as_text=True)
-    # screens show quantities to the 3rd decimal (|num3)
-    assert f'-{num3(item_a.material_consumed)} лист' in history and f'-{num3(item_b.material_consumed)} лист' in history
+    # the ledger: one row of a whole sheet per cut sheet, named by the row's note
+    assert history.count('-1 лист') == 2 and 'лист 1 от разкроя' in history and 'лист 2 от разкроя' in history
 
 
 def test_component_line_on_a_sheet(c, ids):

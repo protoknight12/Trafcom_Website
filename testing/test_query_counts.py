@@ -27,7 +27,7 @@ from app import (app as flask_app, db, limiter, User, MaterialPrice, Detail, Pro
                  ProductExtraCost, Operation, Service, Client, Supplier, Order, OrderItem,
                  OrderItemComponent, OrderItemAttachment, Offer, OfferItem, DeliveryNote,
                  DeliveryNoteItem, ClientDeliveryNote, ClientDeliveryNoteItem, Vehicle,
-                 VehicleInsuranceInstallment, ProductionOrder)
+                 VehicleInsuranceInstallment, ProductionOrder, StockMovement)
 
 SLACK = 3   # allowed growth in statements between 2 and 10 rows
 
@@ -92,6 +92,16 @@ def _seed_one(i, admin_id, material, services):
                                         description_snapshot='мат', quantity=1))
         db.session.add(ClientDeliveryNoteItem(client_delivery_note_id=cnote.id, target_type='detail',
                                               target_id=details[0].id, description_snapshot='дет', quantity=1))
+    # ledger rows on the targets the history pages show (material / detail / product #1), one document of each kind
+    # per seeded row, so a per-row document / user lookup shows up
+    job = ProductionOrder.query.filter_by(detail_id=details[0].id, status='done').first()
+    db.session.add_all([StockMovement(target_type=t, target_id=tid, quantity=q, doc_kind=kind, doc_id=doc_id,
+                                      user_id=admin_id)
+                        for t, tid, q, kind, doc_id in (
+                            ('material', material.id, 2, 'delivery_note', note.id),
+                            ('material', material.id, -1, 'order', order.id),
+                            ('detail', 1, -2, 'client_note', cnote.id), ('detail', 1, 3, 'order', order.id),
+                            ('detail', 1, 2, 'production_order', job.id), ('product', 1, 5, 'order', order.id))])
     veh = Vehicle(name=f'Кола {i}', license_plate=f'CB{i:04d}XX', insurance_installments=True,
                   insurance_expiry=date.today() + timedelta(days=60), vignette_expiry=date.today() - timedelta(days=3))
     db.session.add(veh)
@@ -155,7 +165,8 @@ def _count_selects(url):
 PAGES = ['/orders', '/admin/production', '/admin/missing-stock', '/admin/offers', '/admin/products',
          '/admin/details', '/admin/delivery-notes', '/admin/client-delivery-notes', '/admin/materials/1/history',
          '/storage/details', '/storage/products', '/storage/materials', '/admin/production-orders',
-         '/admin/offers/new', '/admin/offers/1/edit']
+         '/admin/offers/new', '/admin/offers/1/edit', '/admin/details/1/history', '/admin/products/1/history',
+         '/admin/stock-movements']
 
 
 @pytest.fixture(scope='module')

@@ -166,7 +166,7 @@ def test_material_history_shows_the_frozen_figure(c, ids):
         assert db.session.get(OrderItemComponent, ids['component']).material_consumed == pytest.approx(0.2)
     html = _history(c, ids['ours'])
     assert html.count('Производство по поръчка</span>') == 2
-    assert 'ORD-M-1' in html and '5 бр. &#34;Планка&#34;' in html and '-0.5 лист' in html and '-0.2 лист' in html
+    assert 'ORD-M-1' in html and '&#34;Планка&#34;' in html and '-0.5 лист' in html and '-0.2 лист' in html
 
     with flask_app.app_context():  # resizing the detail afterwards rewrites nothing
         db.session.get(Detail, ids['detail']).width = 1000
@@ -188,7 +188,7 @@ def test_a_correction_returns_to_the_frozen_lot(c, ids):
     assert _stock(MaterialPrice, ids['ours']) == pytest.approx(10)
     with flask_app.app_context():
         assert db.session.get(OrderItem, ids['item']).material_consumed == 0
-    assert 'Производство по поръчка' not in _history(c, ids['ours'])
+    assert 'Върнато по поръчка / остатък' in _history(c, ids['ours'])   # the ledger keeps the correction rows
 
 
 def test_production_before_this_release_returns_nothing(c, ids):

@@ -12,7 +12,7 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from app import (app as flask_app, db, User, Client, MaterialPrice, MaterialTransfer, MaterialTransferItem, limiter,
-                 seed_material_types, _bump_stock)
+                 seed_material_types, _bump_stock, stock_document)
 
 
 @pytest.fixture
@@ -125,11 +125,13 @@ def test_delete_reverses_and_refuses_when_target_used(admin_client):
         _post(admin_client, None, a, [(steel.id, 3)])
         t = MaterialTransfer.query.one()
         lot = MaterialPrice.query.filter_by(owner_client_id=a).one()
-        _bump_stock(lot, -1)            # the client's lot was used
+        with stock_document('data'):
+            _bump_stock(lot, -1)        # the client's lot was used
         db.session.commit()
         admin_client.post(f'/admin/material-transfers/{t.id}/delete')
         assert MaterialTransfer.query.count() == 1 and _stock(steel.id) == 7 and _stock(lot.id) == 2
-        _bump_stock(db.session.get(MaterialPrice, lot.id), 1)
+        with stock_document('data'):
+            _bump_stock(db.session.get(MaterialPrice, lot.id), 1)
         db.session.commit()
         admin_client.post(f'/admin/material-transfers/{t.id}/delete')
         assert MaterialTransfer.query.count() == 0 and MaterialTransferItem.query.count() == 0
@@ -159,7 +161,8 @@ def test_delete_material_and_client_refused(admin_client):
         a, _ = _ids()
         _post(admin_client, None, a, [(_steel().id, 3)])
         lot = MaterialPrice.query.filter_by(owner_client_id=a).one()
-        _bump_stock(lot, -3)
+        with stock_document('data'):
+            _bump_stock(lot, -3)
         db.session.commit()
         r = admin_client.post(f'/admin/materials/{lot.key}/delete', follow_redirects=True)
         assert 'протокол за прехвърляне' in r.get_data(as_text=True)

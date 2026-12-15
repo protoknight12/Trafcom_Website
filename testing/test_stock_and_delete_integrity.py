@@ -36,7 +36,7 @@ from sqlalchemy import text
 from werkzeug.security import generate_password_hash
 
 from app import (app as flask_app, db, User, Client, MaterialPrice, Detail, DetailDxfFile, Order, OrderItem,
-                 Offer, OfferItem, limiter, seed_material_types, _bump_stock)
+                 Offer, OfferItem, limiter, seed_material_types, _bump_stock, stock_document)
 
 
 def _material(key='steel', **extra):
@@ -88,9 +88,10 @@ def _flashes(client):
 
 def test_several_bumps_in_one_transaction_accumulate(admin_client):
     steel = _steel()
-    assert _bump_stock(steel, 5) == 15
-    assert _bump_stock(steel, -3) == 12
-    assert _bump_stock(steel, 2.5) == 14.5
+    with stock_document('data'):
+        assert _bump_stock(steel, 5) == 15
+        assert _bump_stock(steel, -3) == 12
+        assert _bump_stock(steel, 2.5) == 14.5
     assert steel.stock_quantity == 14.5  # what a caller's log line / flash reads right after
     db.session.commit()
     db.session.expire_all()
@@ -101,14 +102,15 @@ def test_bump_ignores_a_stale_in_memory_value(admin_client):
     steel = _steel()
     assert steel.stock_quantity == 10  # loaded - this is the number the old code would have added onto
     db.session.execute(text('UPDATE material_price SET stock_quantity = 100 WHERE id = :id'), {'id': steel.id})
-    assert _bump_stock(steel, 5) == 105
+    with stock_document('data'):
+        assert _bump_stock(steel, 5) == 105
     db.session.commit()
     db.session.expire_all()
     assert _steel().stock_quantity == 105
 
 
 def test_bump_on_row_not_flushed_yet(admin_client):
-    with db.session.no_autoflush:
+    with db.session.no_autoflush, stock_document('data'):
         fresh = _material(key='fresh')
         db.session.add(fresh)
         assert _bump_stock(fresh, 4) == 4
@@ -119,15 +121,17 @@ def test_bump_on_row_not_flushed_yet(admin_client):
 
 def test_bump_on_transient_object(admin_client):
     loose = Detail(name='не е в сесията')
-    assert _bump_stock(loose, 3) == 3 and loose.stock_quantity == 3
-    assert _bump_stock(loose, -1) == 2
+    with stock_document('data'):
+        assert _bump_stock(loose, 3) == 3 and loose.stock_quantity == 3
+        assert _bump_stock(loose, -1) == 2
     assert loose not in db.session
 
 
 def test_pending_price_change_survives_the_bump(admin_client):
     steel = _steel()
     steel.cost_per_m2 = 33.0  # a delivery note re-pricing the lot, not flushed yet
-    assert _bump_stock(steel, 5) == 15
+    with stock_document('data'):
+        assert _bump_stock(steel, 5) == 15
     assert steel.cost_per_m2 == 33.0
     db.session.commit()
     db.session.expire_all()

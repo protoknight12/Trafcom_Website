@@ -13,7 +13,7 @@ from werkzeug.security import generate_password_hash
 
 from app import (app as flask_app, db, User, Client, Supplier, MaterialPrice, Detail, DeliveryNote, DeliveryNoteItem,
                  ClientDeliveryNote, ClientDeliveryNoteItem, ProductionOrder, Order, OrderItem, MaterialTransfer,
-                 MaterialTransferItem, limiter, seed_material_types)
+                 MaterialTransferItem, StockMovement, limiter, seed_material_types)
 
 
 @pytest.fixture
@@ -58,6 +58,14 @@ def ids():
         ] + [OrderItem(order_id=o.id, detail_id=detail.id, quantity_ordered=1,
                        quantity_produced=1, unit_price=1.0, consumed_material_id=steel.id, material_consumed=0.01)
              for o in (live, gone)])
+        # the history reads the ledger: one StockMovement per movement of the documents above
+        now = datetime.utcnow()
+        db.session.add_all([StockMovement(ts=now, target_type='material', target_id=steel.id, quantity=q,
+                                          doc_kind=kind, doc_id=doc_id)
+                            for kind, doc_id, q in (('delivery_note', dn.id, 5), ('client_note', cdn.id, -1),
+                                                    ('production_order', job.id, -1), ('order', live.id, -0.01),
+                                                    ('order', gone.id, -0.01), ('order', gone.id, 0.01),
+                                                    ('transfer', transfer.id, -1), ('transfer', transfer.id, 1))])
         db.session.commit()
         yield {'steel': steel.id, 'dn': dn.id, 'cdn': cdn.id, 'job': job.id, 'live': live.id, 'gone': gone.id,
                'transfer': transfer.id}

@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>Движения на наличностите - Trafcom DXF</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+{% set subnav = 'catalog' %}
+{% include 'partials/navbar.html' %}
+
+<main class="admin-container">
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <div class="flash-messages">
+        {% for category, message in messages %}
+        <div class="alert alert-{{ category }}">{{ message }}</div>
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% endwith %}
+
+    <section class="admin-card">
+        <h3>Движения на наличностите</h3>
+        <p class="section-subtitle">Книгата на всички движения на материали, детайли и продукти - всеки ред сочи документа, който го е направил.</p>
+
+        <form method="GET" id="movementsForm" style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 16px;">
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="filterTargetType">Вид цел</label>
+                <select id="filterTargetType" name="target_type" data-url-param="target_type">
+                    <option value="">Всички</option>
+                    {% for key, label in target_labels.items() %}
+                    <option value="{{ key }}" {{ 'selected' if filters.target_type == key }}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="filterDocKind">Документ</label>
+                <select id="filterDocKind" name="doc_kind" data-url-param="doc_kind">
+                    <option value="">Всички</option>
+                    {% for key, label in doc_kinds.items() %}
+                    <option value="{{ key }}" {{ 'selected' if filters.doc_kind == key }}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="filterFrom">От</label>
+                <input type="date" id="filterFrom" name="from" data-remember data-url-param="from" value="{{ filters['from'] }}">
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+                <label for="filterTo">До</label>
+                <input type="date" id="filterTo" name="to" data-remember data-url-param="to" value="{{ filters.to }}">
+            </div>
+            <div class="form-group" style="margin-bottom: 0; min-width: 220px;">
+                <label for="movementsSearch">Търсене (бележка, име)</label>
+                <input type="text" id="movementsSearch" name="q" data-url-param="q" value="{{ filters.q }}" placeholder="Бележка или име на цел...">
+            </div>
+            {% if filters.target_id %}<input type="hidden" name="target_id" value="{{ filters.target_id }}">{% endif %}
+            <button type="submit" class="btn-primary">Филтрирай</button>
+            <a href="{{ url_for('admin_stock_movements') }}" class="btn-secondary" id="movementsClear">Изчисти</a>
+            <a href="{{ url_for('admin_stock_movements_export', **export_args.to_dict()) }}" class="btn-secondary">Изтегли .xlsx</a>
+        </form>
+
+        {% if filters.target_id %}
+        <p class="section-subtitle">Само една цел (№ {{ filters.target_id }}). <a href="{{ url_for('admin_stock_movements') }}">Всички движения</a></p>
+        {% endif %}
+        {% if capped %}
+        <p class="section-subtitle">Показани са последните {{ limit }} движения - стеснете филтъра или изтеглете пълния списък с .xlsx.</p>
+        {% endif %}
+
+        {% if listing %}
+        <div class="table-responsive">
+            <table class="users-table" data-table-tools="off">
+                <thead>
+                <tr>
+                    <th>Дата</th>
+                    <th>Цел</th>
+                    <th>Тип</th>
+                    <th>Контрагент</th>
+                    <th>Документ №</th>
+                    <th>Количество</th>
+                    <th>Бележки</th>
+                    <th>Потребител</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for r, m in listing %}
+                {% set target = targets.get((r.target_type, r.target_id)) %}
+                <tr>
+                    <td>{{ (m.ts|local).strftime('%d.%m.%Y %H:%M') if m.ts else '-' }}</td>
+                    <td>
+                        <span class="text-muted">{{ target_labels[r.target_type] }}</span>
+                        {% if target %}
+                        <a href="{{ url_for('admin_material_history', material_id=target.id) if r.target_type == 'material'
+                                    else url_for('admin_detail_history', detail_id=target.id) if r.target_type == 'detail'
+                                    else url_for('admin_product_history', product_id=target.id) }}">{{ target_name(target) }}</a>
+                        {% else %}-{% endif %}
+                    </td>
+                    <td>{% include 'partials/stock_move_badge.html' %}</td>
+                    <td>{{ m.party }}</td>
+                    <td>{% if m.url %}<a href="{{ m.url }}">{{ m.note_number or 'Документ' }}</a>{% else %}{{ m.note_number or '-' }}{% endif %}</td>
+                    <td>{% if r.target_type == 'material' and target %}{{ '+' if m.direction == 'in' else '-' }}{{ material_qty_text(target, m.quantity) }}{% else %}{{ '+' if m.direction == 'in' else '-' }}{{ '%g'|format(m.quantity) }} бр.{% endif %}</td>
+                    <td>{{ m.notes or '-' }}</td>
+                    <td>{{ m.user }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="no-data text-center">Няма движения по тези филтри.</p>
+        {% endif %}
+    </section>
+
+</main>
+<script>
+// remember_filters.js restores the last filters into the controls; this GET form applies them server-side, so
+// submit once when the controls differ from the URL (afterwards they are equal - no loop)
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('movementsForm'), url = new URLSearchParams(location.search);
+    var differs = Array.prototype.some.call(form.elements, function (el) {
+        return el.name && (url.get(el.name) || '') !== el.value;
+    });
+    if (!location.search && differs) form.submit();   // a link carrying parameters is never overridden
+    document.getElementById('movementsClear').addEventListener('click', function () {
+        Array.prototype.forEach.call(form.elements, function (el) { if (el.name) el.value = ''; });
+    });
+});
+</script>
+</body>
+</html>

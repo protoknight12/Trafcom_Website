@@ -37,6 +37,7 @@ INDEXES = (  # (table, columns)
     ('temperature_reading', ('sensor_id', 'ts')),
     ('convector_log', ('convector_id', 'ts')),
     ('material_price', ('owner_client_id',)),
+    ('material_price', ('source_material_id',)),
 )
 
 with app.app_context():

@@ -50,6 +50,7 @@ ONCE = (
     'data_tech_full_files_and_origin',  # owner, 2026-11-24: every technology a full parameter tree, nothing Chinese, origin in the note
     'data_tech_material_params',      # owner, 2026-11-25: MaterialParams of every stored tree = the technology's Вид, nozzle, thickness
     'data_tech_fsm_defaults',         # owner, 2026-11-25: trees from an .lxds made full with CypCut's defaults (ticks, TimeStay ...)
+    'data_backfill_stock_movements',  # owner's decision 2026-12-14: the stock ledger - one row per movement of every existing document, a `data` row for what no document explains
 )
 
 

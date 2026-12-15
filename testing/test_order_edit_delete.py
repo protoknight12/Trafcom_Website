@@ -209,7 +209,7 @@ def test_produced_order_is_reversed_and_hidden(c, ids):
     assert 'Нямате поръчка' in _tool(appmod.order_status, number)
     assert 'Нямате поръчка' in _tool(appmod.order_missing_stock, number)
     history = c.get(f'/admin/materials/{ids["ours"]}/history').get_data(as_text=True)
-    assert 'Производство по поръчка' in history and 'Изтрита поръчка - сторно' in history
+    assert 'Производство по поръчка' in history and 'Изтрита поръчка - сторно' in history   # the original row + its reversal
 
     # nothing can move it any more, and a second delete is refused
     assert _produce(c, 'item', item.id, 5)['status'] == 'error'
@@ -248,7 +248,7 @@ def test_remnant_decision_is_reversed(c, ids):
     assert _get(MaterialPrice, remnant_lot).stock_quantity == pytest.approx(0)
     assert _get(Detail, ids['detail']).stock_quantity == 0
     history = c.get(f'/admin/materials/{remnant_lot}/history').get_data(as_text=True)
-    assert 'Остатък от лист - върнат в склада' in history and 'Изтрита поръчка - сторно' in history
+    assert 'Върнато по поръчка / остатък' in history and 'Изтрита поръчка - сторно' in history   # return + its reversal
 
 
 def test_used_remnant_lot_refuses_the_delete(c, ids):

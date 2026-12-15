@@ -483,7 +483,7 @@ def test_history_kinds(admin_client):
     _out(admin_client, c.id, 'consume', [_mline(lot_id, 2, remnant_qty=1, remnant_width=600, remnant_height=900)])
     rem_id = MaterialPrice.query.filter_by(display_name='Стомана 2мм - остатък').one().id
     html = admin_client.get(f'/admin/materials/{lot_id}/history').get_data(as_text=True)
-    assert 'Приемане на съхранение' in html and 'Изписано за производство' in html
+    assert 'Приемане на съхранение' in html and 'Изписване за производство' in html   # CLIENT_NOTE_KINDS (the ledger labels)
     assert 'Клиент А' in html
     html = admin_client.get(f'/admin/materials/{rem_id}/history').get_data(as_text=True)
     assert 'Остатък' in html and 'остатък от' in html

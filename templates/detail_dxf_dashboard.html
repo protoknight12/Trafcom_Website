@@ -104,6 +104,11 @@
     {% endif %}
     {% endwith %}
 
+    {% if current_user.is_staff %}
+    <p style="margin: 0 0 10px;">Наличност: {{ '%g'|format(detail.stock_quantity or 0) }} бр. &middot;
+        <a href="{{ url_for('admin_detail_history', detail_id=detail.id) }}">История на наличността</a></p>
+    {% endif %}
+
     {% if current_user.is_admin %}
     {#- The three numbers of a detail (admin_update_detail_numbers): ours (ERP), the client's and the drawing (КД). #}
     <section class="admin-card" style="padding-top: 12px; padding-bottom: 12px;">

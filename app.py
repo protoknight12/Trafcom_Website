@@ -29,6 +29,7 @@ import urllib.error
 from html import escape as html_escape
 from html.parser import HTMLParser
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import fscut
 import hvac
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
@@ -525,6 +526,11 @@ class MaterialPrice(db.Model):
     # {"pts": [[x, y], ...], "from": "..."} - the picture on the material lists and the plate for CypCut
     # (admin_material_remnant_file()). sheet_width_mm x sheet_length_mm stay the largest rectangle inside it.
     remnant_outline = db.Column(db.Text, nullable=True)     # not deferred: the lists show it (NULL for most lots)
+    # The lot this one was born from - NULL for a lot with no known origin (the first delivery of a material, a lot
+    # created by hand); set when the lot was born from another lot (a remnant, a transfer copy, a new price lot split
+    # from a picked lot). Written where a lot is created from another; read by the lot's history.
+    source_material_id = db.Column(db.Integer, db.ForeignKey('material_price.id'), nullable=True, index=True)
+    source_material = db.relationship('MaterialPrice', remote_side=[id], foreign_keys=[source_material_id])
 
     @property
     def remnant_points(self):
@@ -1909,6 +1915,29 @@ class MaterialTransferItem(db.Model):
 
     source_material = db.relationship('MaterialPrice', foreign_keys=[source_material_id])
     target_material = db.relationship('MaterialPrice', foreign_keys=[target_material_id])
+
+
+class StockMovement(db.Model):
+    """
+    The stock ledger: one row per _bump_stock() on a persistent material lot / detail / product - `quantity` (signed,
+    the target's stock unit) and the document that moved it (doc_kind from STOCK_DOC_KINDS + doc_id, taken from the
+    active stock_document()). The sum of a target's rows equals its stock_quantity; a document that is deleted or
+    rewritten drops its own rows first (_drop_stock_rows()). `note` only for what the document itself does not say.
+    """
+    id = db.Column(db.Integer, primary_key=True)
+    ts = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+    target_type = db.Column(db.String(10), nullable=False)      # 'material' | 'detail' | 'product' (STOCK_TARGET_TYPES)
+    target_id = db.Column(db.Integer, nullable=False)
+    quantity = db.Column(db.Float, nullable=False)
+    doc_kind = db.Column(db.String(40), nullable=False)
+    doc_id = db.Column(db.Integer, nullable=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    note = db.Column(db.String(255), nullable=True)
+
+    user = db.relationship('User')
+
+    __table_args__ = (db.Index('ix_stock_movement_target', 'target_type', 'target_id', 'ts'),
+                      db.Index('ix_stock_movement_doc', 'doc_kind', 'doc_id'))
 
 # Request status slugs, same ASCII-slug-as-CSS-class convention as
 # STATUS_LABELS (Order.status) above.
@@ -6675,7 +6704,7 @@ def retry_on_db_busy(view=None, json_reply=False):
                     raise
                 db.session.rollback()
                 session['_flashes'] = list(flashes)
-                for key in ('log_action', 'log_action_details', '_material_types'):
+                for key in ('log_action', 'log_action_details', '_material_types', '_stock_docs'):
                     g.pop(key, None)
                 app.logger.warning('%s: %s on attempt %d (pgcode %s)', request.endpoint,
                                    'retrying' if attempt == 1 else 'gave up', attempt, e.orig.pgcode)
@@ -6729,6 +6758,14 @@ def describe_changes(label, obj, field_labels):
     if not changes:
         return f'{label} (без промени)'
     return f'{label}: ' + ', '.join(changes)
+
+
+@app.teardown_request
+def _drop_stock_documents(exc=None):
+    """Clears set_stock_document()'s stack when a request ends. A request reuses an app context that is already
+    active (every test fixture, a CLI script), so without this g - and the stack - outlive the request and the
+    next route that forgets its document would silently book onto the previous one instead of raising."""
+    g.pop('_stock_docs', None)
 
 
 @app.after_request
@@ -12643,168 +12680,13 @@ def admin_delete_material_type(type_id):
 @role_required(['admin', 'worker'])
 def admin_material_history(material_id):
     """
-    Every recorded stock movement for one material: incoming DeliveryNoteItem
-    rows (from a Supplier), outgoing ClientDeliveryNoteItem rows (to a
-    Client) - both keyed on the same target_type='material'/target_id
-    convention as print_label()/erp_lookup() - plus 'done' ProductionOrder
-    rows against this material, split into up to two movements each: the
-    original "taken for production" (at completed_at) and, if the job was
-    later deleted/undone (see ProductionOrder.reversed_at), a "returned from
-    production" (at reversed_at) - and production by order: every
-    OrderItemComponent / standalone-detail OrderItem that took material from
-    this lot ('order_production', the frozen net material_consumed - see
-    _consume_detail_material(); dated by the order, the row has no timestamp
-    of its own) - plus a sheet remnant decision (OrderMaterialRemnant): the
-    true-up to whole sheets on the cut lot ('order_scrap', or
-    'order_production' when every sheet came back) and the returned sheets on
-    the remnant lot ('order_remnant_return'); a deleted order (admin_delete_order()) adds
-    the reversal of each of those ('order_production_reversal', at deleted_at). Quantities are shown in the stock's own unit (_material_stock_delta()'s output - sheet count for sheets/other,
-    not the raw m² actually used/returned) so they add up against
-    stock_quantity the same way delivery-note quantities do. Same
-    admin+worker access as storage_materials() (the "склад" page this is
-    linked from) and admin_delivery_notes().
+    Every stock movement of one material lot, read from the ledger (StockMovement, see _stock_history()): each row
+    names the document that moved the stock (delivery / client note, production job, order, transfer, scrap) and
+    links to it; quantities are in the lot's stock unit and add up to stock_quantity. Above the table the lot's
+    lineage (_lot_lineage()): the lots it came from and the lots born from it. Same admin+worker access as
+    storage_materials() (the "склад" page this is linked from).
     """
-    material = MaterialPrice.query.get_or_404(material_id)
-
-    incoming = (DeliveryNoteItem.query.join(DeliveryNote)
-                .options(db.contains_eager(DeliveryNoteItem.delivery_note).joinedload(DeliveryNote.supplier),
-                         db.contains_eager(DeliveryNoteItem.delivery_note).joinedload(DeliveryNote.client))
-                .filter(DeliveryNoteItem.target_type == 'material', DeliveryNoteItem.target_id == material_id)
-                .all())
-    outgoing = (ClientDeliveryNoteItem.query.join(ClientDeliveryNote)
-                .options(db.contains_eager(ClientDeliveryNoteItem.client_delivery_note).joinedload(ClientDeliveryNote.client))
-                .filter(ClientDeliveryNoteItem.target_type == 'material', ClientDeliveryNoteItem.target_id == material_id)
-                .all())
-    # Remnant put back into THIS lot by a consume line (a new sheet lot, or the same
-    # linear lot) - an 'in' besides the consume line's own 'out' above.
-    remnants = (ClientDeliveryNoteItem.query.join(ClientDeliveryNote)
-                .options(db.contains_eager(ClientDeliveryNoteItem.client_delivery_note).joinedload(ClientDeliveryNote.client))
-                .filter(ClientDeliveryNoteItem.remnant_material_id == material_id,
-                        ClientDeliveryNoteItem.remnant_qty > 0)
-                .all())
-    production_jobs = (ProductionOrder.query.filter_by(material_id=material_id, status='done')
-                       .options(db.joinedload(ProductionOrder.detail), db.joinedload(ProductionOrder.completed_by),
-                                db.joinedload(ProductionOrder.reversed_by))
-                       .all())
-    order_components = (OrderItemComponent.query
-                        .filter(OrderItemComponent.consumed_material_id == material_id,
-                                OrderItemComponent.material_consumed != 0)
-                        .options(db.joinedload(OrderItemComponent.order_item).joinedload(OrderItem.order))
-                        .all())
-    order_items = (OrderItem.query
-                   .filter(OrderItem.consumed_material_id == material_id, OrderItem.material_consumed != 0)
-                   .options(db.joinedload(OrderItem.order), db.joinedload(OrderItem.detail))
-                   .all())
-
-    movements = [
-        {'date': item.delivery_note.note_date or to_local(item.delivery_note.created_at).date(),
-         'created_at': item.delivery_note.created_at,
-         'kind': 'client_receipt' if item.delivery_note.client_id else 'delivery',
-         'direction': 'in', 'quantity': item.quantity,
-         'party': (item.delivery_note.client.name if item.delivery_note.client_id and item.delivery_note.client
-                   else item.delivery_note.supplier.name if item.delivery_note.supplier else '-'),
-         'note_number': item.delivery_note.note_number, 'unit_price': delivery_item_landed_price(item),
-         'notes': item.notes, 'url': url_for('admin_delivery_note_print', note_id=item.delivery_note.id)}
-        for item in incoming
-    ] + [
-        {'date': item.client_delivery_note.note_date or to_local(item.client_delivery_note.created_at).date(),
-         'created_at': item.client_delivery_note.created_at,
-         'kind': item.client_delivery_note.kind if item.client_delivery_note.kind in CLIENT_NOTE_KINDS else 'issue',
-         'direction': 'out', 'quantity': item.quantity,
-         'party': item.client_delivery_note.client.name if item.client_delivery_note.client else '-',
-         'note_number': item.client_delivery_note.note_number, 'unit_price': item.unit_price, 'notes': item.notes,
-         'url': url_for('admin_client_delivery_note_print', note_id=item.client_delivery_note.id)}
-        for item in outgoing
-    ] + [
-        {'date': item.client_delivery_note.note_date or to_local(item.client_delivery_note.created_at).date(),
-         'created_at': item.client_delivery_note.created_at,
-         'kind': 'remnant', 'direction': 'in', 'quantity': item.remnant_qty,
-         'party': item.client_delivery_note.client.name if item.client_delivery_note.client else '-',
-         'note_number': item.client_delivery_note.note_number, 'unit_price': None,
-         'notes': f'остатък от "{item.description_snapshot}"',
-         'url': url_for('admin_client_delivery_note_print', note_id=item.client_delivery_note.id)}
-        for item in remnants
-    ]
-    for job in production_jobs:
-        job_url = url_for('admin_production_orders', _anchor=f'job-{job.id}')
-        taken_qty = _material_stock_delta(material, job.actual_material_qty)
-        completed_by = job.completed_by.username if job.completed_by else '-'
-        movements.append({
-            'date': to_local(job.completed_at).date(), 'created_at': job.completed_at,
-            'kind': 'production_take', 'direction': 'out', 'quantity': taken_qty,
-            'party': 'Производство', 'note_number': None, 'unit_price': None,
-            'notes': f'{job.quantity} бр. "{job.detail.name}" ({completed_by})', 'url': job_url,
-        })
-        if job.reversed_at is not None:
-            reversed_by = job.reversed_by.username if job.reversed_by else '-'
-            movements.append({
-                'date': to_local(job.reversed_at).date(), 'created_at': job.reversed_at,
-                'kind': 'production_return', 'direction': 'in', 'quantity': taken_qty,
-                'party': 'Производство', 'note_number': None, 'unit_price': None,
-                'notes': f'изтрита задача - {job.quantity} бр. "{job.detail.name}" ({reversed_by})', 'url': job_url,
-            })
-    def add_order_movement(order, movement):
-        """An order's movement, plus its reversal when the order was deleted (admin_delete_order()).
-        Linked to the order's card on the production report; a deleted order has no card there."""
-        movement['url'] = (url_for('admin_production_report', _anchor=f'order-{order.id}')
-                           if order.deleted_at is None else None)
-        movements.append(movement)
-        if order.deleted_at is not None:
-            movements.append(dict(movement, date=to_local(order.deleted_at).date(), created_at=order.deleted_at,
-                                  kind='order_production_reversal',
-                                  direction='in' if movement['direction'] == 'out' else 'out',
-                                  notes=f'изтрита поръчка - {movement["notes"]}'))
-
-    for row, order, name in ([(c, c.order_item.order, c.detail_name_snapshot) for c in order_components]
-                             + [(i, i.order, i.detail.name if i.detail else '-') for i in order_items]):
-        add_order_movement(order, {
-            'date': to_local(order.created_at).date(), 'created_at': order.created_at,
-            'kind': 'order_production', 'direction': 'out', 'quantity': row.material_consumed,
-            'party': order.customer_name, 'note_number': order.order_number, 'unit_price': None,
-            'notes': f'{row.quantity_produced} бр. "{name}"',
-        })
-    # Sheet remnant decisions (admin_order_remnants()): on this lot the true-up to whole sheets
-    # ('order_scrap' when any sheet was scrapped), on a remnant lot the returned sheets it received.
-    for r in (OrderMaterialRemnant.query.filter(OrderMaterialRemnant.material_id == material_id,
-                                                OrderMaterialRemnant.extra_taken > 0)
-              .options(db.joinedload(OrderMaterialRemnant.order))):
-        add_order_movement(r.order, {
-            'date': to_local(r.decided_at).date(), 'created_at': r.decided_at,
-            'kind': 'order_scrap' if r.scrap_count else 'order_production', 'direction': 'out',
-            'quantity': r.extra_taken, 'party': r.order.customer_name, 'note_number': r.order.order_number,
-            'unit_price': None,
-            'notes': f'до {r.sheets} цели листа: {r.scrap_count} брак, {len(r.returned)} парчета върнати като остатък',
-        })
-    for r in _remnant_decisions_returning_to(material_id):
-        sizes = [f'{s["width"]:g}x{s["height"]:g} mm' for s in r.returned if s.get('material_id') == material_id]
-        add_order_movement(r.order, {
-            'date': to_local(r.decided_at).date(), 'created_at': r.decided_at,
-            'kind': 'order_remnant_return', 'direction': 'in', 'quantity': len(sizes),
-            'party': r.order.customer_name, 'note_number': r.order.order_number, 'unit_price': None,
-            'notes': f'остатък {", ".join(sizes)} от "{r.material.display_name}"',
-        })
-    # Transfer protocols (MaterialTransfer): out of the source lot, into the new owner's lot.
-    for item in (MaterialTransferItem.query.join(MaterialTransfer)
-                 .filter(db.or_(MaterialTransferItem.source_material_id == material_id,
-                                MaterialTransferItem.target_material_id == material_id))
-                 .options(db.contains_eager(MaterialTransferItem.transfer).joinedload(MaterialTransfer.from_client),
-                          db.contains_eager(MaterialTransferItem.transfer).joinedload(MaterialTransfer.to_client))):
-        t = item.transfer
-        out = item.source_material_id == material_id
-        movements.append({
-            'date': t.transfer_date or to_local(t.created_at).date(), 'created_at': t.created_at,
-            'kind': 'transfer_out' if out else 'transfer_in', 'direction': 'out' if out else 'in',
-            'quantity': item.quantity, 'party': _owner_label(t.to_client if out else t.from_client),
-            'note_number': t.doc_number, 'unit_price': None,
-            'notes': (f'Прехвърлен към {_owner_label(t.to_client)}' if out
-                      else f'Прехвърлен от {_owner_label(t.from_client)}'),
-            # the protocol's print page is admin-only (admin_material_transfer_print())
-            'url': url_for('admin_material_transfer_print', note_id=t.id) if current_user.is_admin else None,
-        })
-    movements.sort(key=lambda m: m['created_at'], reverse=True)
-
-    return render_template('admin_material_history.html', material=material, movements=movements,
-                            active_page='storage')
+    return _history_page('material', MaterialPrice.query.get_or_404(material_id))
 
 
 @app.route('/admin/details')
@@ -13508,8 +13390,11 @@ def admin_delete_supplier(supplier_id):
     return redirect(url_for('admin_clients'))
 
 
-def _bump_stock(target, quantity):
+def _bump_stock(target, quantity, note=None):
     """Adds `quantity` to target.stock_quantity and returns the new total.
+    A persistent target also gets one StockMovement row for the active
+    stock_document() (`note` wins over the document entry's note) - see
+    _record_stock_movement(); a plain object or a pending row writes none.
     A row already in the database is incremented by the database itself
     (SET stock_quantity = COALESCE(stock_quantity, 0) + n, flushed right away),
     not by writing back a total computed here - two requests moving the same
@@ -13526,10 +13411,31 @@ def _bump_stock(target, quantity):
     was_empty = quoted and (target.stock_quantity or 0) <= PRODUCTION_STOCK_TOLERANCE
     target.stock_quantity = db.func.coalesce(type(target).stock_quantity, 0) + quantity
     db.session.flush()  # also sends any other pending change on the row (e.g. a corrected price); expires stock_quantity
+    _record_stock_movement(target, quantity, note)   # after the flush: a document added to the session has its id now
     total = target.stock_quantity
     if quoted and was_empty != ((total or 0) <= PRODUCTION_STOCK_TOLERANCE):
         _mark_quote_reprice(target.id)   # a quoted lot ran out / got stock: its rate switched (material_cost_rate())
     return total
+
+
+def _record_stock_movement(target, quantity, note=None):
+    """Adds (no flush) the StockMovement row of one _bump_stock() on a persistent target, for the innermost
+    stock_document() / set_stock_document() entry. No entry: a RuntimeError under app.testing (a stock move
+    nobody can trace is a bug), otherwise an error in the log and doc_kind 'unknown' - the movement itself stands."""
+    docs = g.get('_stock_docs')
+    if docs:
+        kind, doc, doc_note = docs[-1]
+        doc_id = getattr(doc, 'id', doc)   # an instance's id is read now, after _bump_stock()'s flush
+    else:
+        target_desc = f'{type(target).__name__} {target.id}'
+        if app.testing:
+            raise RuntimeError(f'_bump_stock() on {target_desc} outside stock_document()')
+        app.logger.error('_bump_stock() on %s (%+g) outside stock_document()', target_desc, quantity)
+        kind, doc_id, doc_note = 'unknown', None, None
+    db.session.add(StockMovement(
+        target_type=STOCK_TARGET_TYPES[type(target)], target_id=target.id, quantity=quantity,
+        doc_kind=kind, doc_id=doc_id, note=note if note is not None else doc_note,
+        user_id=current_user.id if has_request_context() and current_user.is_authenticated else None))
 
 
 def _lock_or_404(model, row_id):
@@ -13589,7 +13495,7 @@ def _material_unused(material):
 
 def _find_or_create_delivery_target(item_type, name, brand, width, height, thickness, unit_price, material_key,
                                      cost_per_m2=None, cutting_speed_mm_per_min=None, pierce_rate_per_min=None, components=None,
-                                     material_type='sheets', notes=None, owner_client_id=None):
+                                     material_type='sheets', notes=None, owner_client_id=None, source_material=None):
     """
     Resolves one delivery-note line to a catalog row: reuses an existing
     Material/Detail/Product only if every descriptive field matches exactly,
@@ -13649,6 +13555,9 @@ def _find_or_create_delivery_target(item_type, name, brand, width, height, thick
     scoped to that owner - a client's lot never merges with ours or with
     another client's. Such a lot is never priced (unit_price ignored, cost 0)
     and a Detail/Product line is accepted without a price (0).
+
+    A NEW material row remembers the lot it came from (source_material_id): `source_material` (a sheet remnant's
+    lot, _sheet_remnant_lot()), else the row material_key names - never changed on an existing row.
     """
     name = (name or '').strip()
     brand = (brand or '').strip() or None
@@ -13759,6 +13668,9 @@ def _find_or_create_delivery_target(item_type, name, brand, width, height, thick
             calibrated=bool(source_row and source_row.calibrated),
             calibration=source_row.calibration if source_row and source_row.calibrated else None,
         )
+        origin = source_material or source_row or picked
+        if origin is not None:
+            new_row.source_material_id = origin.id
         db.session.add(new_row)
         db.session.flush()
         new_row.key = f'material_{new_row.id}'
@@ -13949,6 +13861,7 @@ def create_delivery_note():
     _set_delivery_note_header(note, 'client_id' if client_raw.isdigit() else 'supplier_id')
     db.session.add(note)
     db.session.flush()
+    set_stock_document('delivery_note', note)
 
     added_any, log_parts, log_detail_lines, rejected = _apply_delivery_note_items(
         note, items, extra_costs=_delivery_note_form_extra_costs())
@@ -13983,6 +13896,7 @@ def edit_delivery_note(note_id):
     taken back.
     """
     note = _lock_or_404(DeliveryNote, note_id)
+    set_stock_document('delivery_note', note)
     items = _delivery_note_form_items()
     if not items:
         flash('Разписката трябва да има поне един артикул.', 'danger')
@@ -13994,6 +13908,7 @@ def edit_delivery_note(note_id):
             for it in note.items}
     touched = _note_targets(note.items)  # new lines only add stock; taking the old ones back can go below zero
     old_lines = _reverse_note_items(note.items, sign=1)
+    _drop_stock_rows('delivery_note', note.id)   # the reversal's rows too: the note is written anew
     # A receipt from a client keeps its client (and stays a client receipt): the
     # posted party is ignored, only number and date change.
     _set_delivery_note_header(note, 'client_id' if note.client_id else 'supplier_id', lock_party=bool(note.client_id))
@@ -14044,7 +13959,10 @@ def _delete_note(note, sign, label, endpoint):
     party = getattr(note, 'supplier', None) or getattr(note, 'client', None)
     header = f'{label} №{note.id} ({party.name if party else "-"}, № {note.note_number or "-"}, дата {note.note_date or "-"})'
     touched = _note_targets(note.items)
+    kind = 'delivery_note' if isinstance(note, DeliveryNote) else 'client_note'
+    set_stock_document(kind, note)
     lines = _reverse_note_items(note.items, sign=sign)
+    _drop_stock_rows(kind, note.id)
     # Detail rows count only for a client receipt / a consume note (see _negative_client_lots)
     stored_parts = bool(getattr(note, 'client_id', None)) if isinstance(note, DeliveryNote) else note.kind == 'consume'
     refusal = _negative_client_lots_refusal(touched, endpoint, details=stored_parts)
@@ -14497,6 +14415,7 @@ def create_client_delivery_note():
     invoice_error = _set_client_note_invoice(note)
     db.session.add(note)
     db.session.flush()
+    set_stock_document('client_note', note)
 
     added_any, log_parts, log_detail_lines, errors = _apply_client_delivery_note_items(note, items)
     errors = errors + ([invoice_error] if invoice_error else [])
@@ -14521,6 +14440,7 @@ def edit_client_delivery_note(note_id):
     then the submitted lines are issued fresh - mirrors edit_delivery_note().
     The note's kind and client stay as created (posted values are ignored)."""
     note = _lock_or_404(ClientDeliveryNote, note_id)
+    set_stock_document('client_note', note)
     items = _delivery_note_form_items()
     if not items:
         flash('Разписката трябва да има поне един артикул.', 'danger')
@@ -14530,6 +14450,7 @@ def edit_client_delivery_note(note_id):
         _lock_numbering('erp')  # before any stock row - see create_client_delivery_note()
     touched = _note_targets(note.items)
     old_lines = _reverse_note_items(note.items, sign=-1)
+    _drop_stock_rows('client_note', note.id)   # the reversal's rows too: the note is written anew
     _set_delivery_note_header(note, 'client_id', lock_party=True)
     invoice_error = _set_client_note_invoice(note)
     added_any, log_parts, log_detail_lines, errors = _apply_client_delivery_note_items(note, items)
@@ -14661,7 +14582,8 @@ def _sheet_remnant_lot(source, width, height, tag=None):
     lot = _find_or_create_delivery_target(
         'material', f'{name[:MATERIAL_NAME_MAX - len(suffix)]}{suffix}', source.brand, width, height, source.thickness_mm,
         None if source.owner_client_id else (source.cost_per_m2 or 0) * width * height / 1_000_000,
-        source.key, material_type=source.type, notes=None, owner_client_id=source.owner_client_id)
+        source.key, material_type=source.type, notes=None, owner_client_id=source.owner_client_id,
+        source_material=source)
     if lot and lot.height_mm is None:
         lot.height_mm = source.height_mm
     return lot
@@ -14776,6 +14698,7 @@ def admin_client_delivery_note_print(note_id):
     """Browser-print view of a ClientDeliveryNote - mirrors admin_delivery_note_print()."""
     note = ClientDeliveryNote.query.get_or_404(note_id)
     return render_template('admin_client_delivery_note_print.html', note=note, mats=_note_materials(note),
+                           order=Order.query.filter_by(issued_note_id=note.id).first(),   # "Проследи" links
                            client_made=_note_client_material_targets(note),
                            has_declarations=any(it.target_type in ('detail', 'product') for it in note.items))
 
@@ -15143,7 +15066,7 @@ def _transfer_target_lot(source, owner_client_id):
     if lot:
         return lot
     lot = MaterialPrice(key='pending', cost_per_m2=0.0, price_per_unit=None, stock_quantity=0.0,
-                        owner_client_id=owner_client_id, erp_number=_next_erp_number(),
+                        owner_client_id=owner_client_id, erp_number=_next_erp_number(), source_material_id=source.id,
                         **{f: getattr(source, f) for f in TRANSFER_LOT_IDENTITY + TRANSFER_LOT_COPY})
     db.session.add(lot)
     db.session.flush()
@@ -15232,6 +15155,7 @@ def create_material_transfer():
                                 notes=request.form.get('notes', '').strip()[:255] or None,
                                 created_by_id=current_user.id)
     db.session.add(transfer)
+    set_stock_document('transfer', transfer)
     lines = []
     for mid, source in sources.items():
         target = _transfer_target_lot(source, to_id)
@@ -15276,10 +15200,12 @@ def delete_material_transfer(note_id):
                   f'{material_qty_text(lots[mid])}, прехвърлени {material_qty_text(lots[mid], quantity)}.', 'danger')
             return redirect(url_for('admin_material_transfers'))
     lines = []
+    set_stock_document('transfer', transfer)
     for item in transfer.items:
         _bump_stock(lots[item.target_material_id], -item.quantity)
         _bump_stock(lots[item.source_material_id], item.quantity)
         lines.append(f'{item.description_snapshot} x {item.quantity:g}')
+    _drop_stock_rows('transfer', transfer.id)
     number = transfer.doc_number
     db.session.delete(transfer)
     db.session.commit()
@@ -15287,6 +15213,355 @@ def delete_material_transfer(note_id):
                details='\n'.join(lines))
     flash(f'Протокол №{number} е изтрит, наличностите са върнати.', 'success')
     return redirect(url_for('admin_material_transfers'))
+
+
+# ----------------- БРАК / КНИГА НА ДВИЖЕНИЯТА -----------------
+
+# StockMovement.doc_kind -> the document's model NAME (resolved with globals() like _CATALOG_MODELS, so a kind whose
+# model does not exist yet - 'scrap' before MaterialScrap - is shown without a document). None = no document.
+STOCK_DOC_KINDS = {'delivery_note': 'DeliveryNote', 'client_note': 'ClientDeliveryNote',
+                   'production_order': 'ProductionOrder', 'order': 'Order', 'transfer': 'MaterialTransfer',
+                   'scrap': 'MaterialScrap', 'data': None, 'unknown': None}
+STOCK_TARGET_TYPES = {MaterialPrice: 'material', Detail: 'detail', Product: 'product'}
+
+
+def set_stock_document(kind, doc=None, note=None):
+    """Makes (kind, doc, note) the active stock document for every _bump_stock() that follows - no pop: for a
+    route; _drop_stock_documents() clears the stack when the request ends. `doc` is an int id, a model instance
+    (its id is read when the ledger row is written) or None. The last pushed entry wins. Returns the entry."""
+    entry = (kind, doc, note)
+    g.setdefault('_stock_docs', []).append(entry)
+    return entry
+
+
+@contextmanager
+def stock_document(kind, doc=None, note=None):
+    """set_stock_document() for the block only - removed on exit (inner blocks win while they last). Removed by
+    value, not popped, so a set_stock_document() inside the block does not make it take the wrong entry."""
+    entry = set_stock_document(kind, doc, note)
+    try:
+        yield
+    finally:
+        g._stock_docs.remove(entry)
+
+
+def _drop_stock_rows(kind, doc_id):
+    """Deletes a document's ledger rows (before it is deleted or rewritten); returns how many. The query autoflushes
+    first, so rows added a moment ago (e.g. by the reversal just done) go too."""
+    return StockMovement.query.filter_by(doc_kind=kind, doc_id=doc_id).delete(synchronize_session=False)
+
+
+def _ledger_sum(target_type, target_id):
+    """Sum of a target's ledger rows - equals its stock_quantity once every movement is in the ledger."""
+    return float(db.session.query(db.func.coalesce(db.func.sum(StockMovement.quantity), 0))
+                 .filter_by(target_type=target_type, target_id=target_id).scalar())
+
+
+# (doc_kind, target is a material lot, 'in'|'out') -> the history's badge text. 'client_receipt' = a delivery note
+# with a client (receipt for storage); a client note's 'out' is CLIENT_NOTE_KINDS[note.kind] (resolved in code).
+STOCK_MOVE_LABELS = {
+    ('delivery_note', True, 'in'): 'Доставка', ('delivery_note', False, 'in'): 'Доставка',
+    ('client_receipt', True, 'in'): 'Приемане на съхранение', ('client_receipt', False, 'in'): 'Приемане на съхранение',
+    ('client_note', True, 'in'): 'Остатък',
+    ('production_order', True, 'out'): 'Взето за производство',
+    ('production_order', True, 'in'): 'Върнато от производство',
+    ('production_order', False, 'in'): 'Произведено (задача)',
+    ('production_order', False, 'out'): 'Изтрита задача - сторно',
+    ('order', True, 'out'): 'Производство по поръчка', ('order', True, 'in'): 'Върнато по поръчка / остатък',
+    ('order', False, 'in'): 'Произведено по поръчка', ('order', False, 'out'): 'Корекция / изтрита поръчка',
+    ('transfer', True, 'out'): 'Прехвърлен към друг собственик',
+    ('transfer', True, 'in'): 'Прехвърлен от друг собственик',
+    ('scrap', True, 'out'): 'Брак', ('scrap', False, 'out'): 'Брак', ('scrap', True, 'in'): 'Остатък от брак',
+    **{('data', m, d): 'Корекция (данни)' for m in (True, False) for d in ('in', 'out')},
+    **{('unknown', m, d): 'Без документ' for m in (True, False) for d in ('in', 'out')},
+}
+# 'out' badges shown amber (material going into production) rather than red
+_STOCK_MOVE_AMBER = {'production_order', 'order'}
+# joinedloads per document model when _describe_movements() batch-loads the documents of one kind
+_STOCK_DOC_LOADS = {'DeliveryNote': ('supplier', 'client'), 'ClientDeliveryNote': ('client',),
+                    'ProductionOrder': ('detail', 'completed_by'), 'MaterialTransfer': ('from_client', 'to_client')}
+
+
+def _describe_movements(rows, balances=None):
+    """StockMovement rows -> the history's display dicts, in the given order. Loads the documents with one query per
+    doc_kind present, the users with one, the order lines / note lines with one each - a constant number of SELECTs
+    whatever the row count. A kind whose model does not exist (yet) or whose row is gone = 'Без документ', no link.
+    `balances` = {row.id: stock after that row} (_stock_history()), else None."""
+    docs = {}           # (kind, id) -> document
+    by_kind = {}
+    for r in rows:
+        if r.doc_id is not None:
+            by_kind.setdefault(r.doc_kind, set()).add(r.doc_id)
+    for kind, ids in by_kind.items():
+        model = globals().get(STOCK_DOC_KINDS.get(kind) or '')
+        if model is None:
+            continue
+        q = model.query.filter(model.id.in_(ids))
+        for rel in _STOCK_DOC_LOADS.get(model.__name__, ()):
+            q = q.options(db.joinedload(getattr(model, rel)))
+        docs.update({(kind, d.id): d for d in q})
+    user_ids = {r.user_id for r in rows if r.user_id}
+    users = {u.id: u.username for u in User.query.filter(User.id.in_(user_ids))} if user_ids else {}
+    # the document lines a row can be matched to, for its unit price / notes
+    dn_lines, cn_lines, order_lines = {}, {}, {}
+    if by_kind.get('delivery_note'):
+        for it in DeliveryNoteItem.query.filter(DeliveryNoteItem.delivery_note_id.in_(by_kind['delivery_note'])):
+            dn_lines.setdefault((it.delivery_note_id, it.target_type, it.target_id), it)
+    if by_kind.get('client_note'):
+        for it in ClientDeliveryNoteItem.query.filter(
+                ClientDeliveryNoteItem.client_delivery_note_id.in_(by_kind['client_note'])):
+            cn_lines.setdefault((it.client_delivery_note_id, it.target_type, it.target_id), it)
+            if it.remnant_material_id:
+                cn_lines.setdefault((it.client_delivery_note_id, 'remnant', it.remnant_material_id), it)
+    if by_kind.get('order'):
+        for item in (OrderItem.query.filter(OrderItem.order_id.in_(by_kind['order']))
+                     .options(db.joinedload(OrderItem.detail), db.joinedload(OrderItem.product),
+                              db.selectinload(OrderItem.components))):
+            lines = order_lines.setdefault(item.order_id, [])
+            if item.components:
+                lines += [(c, c.detail_name_snapshot, 'detail', c.detail_id) for c in item.components]
+            elif item.detail_id:
+                lines.append((item, item.detail.name if item.detail else '-', 'detail', item.detail_id))
+            elif item.product_id:
+                lines.append((item, item.product.name if item.product else '-', 'product', item.product_id))
+    is_admin = current_user.is_authenticated and current_user.role == 'admin'
+
+    out = []
+    for r in rows:
+        is_mat = r.target_type == 'material'
+        direction = 'in' if r.quantity > 0 else 'out'
+        doc = docs.get((r.doc_kind, r.doc_id))
+        party = note_number = url = unit_price = notes = None
+        label_kind = r.doc_kind
+        if r.doc_kind in ('data', 'unknown') or doc is None:
+            label = STOCK_MOVE_LABELS[('data' if r.doc_kind == 'data' else 'unknown', is_mat, direction)]
+        else:
+            if r.doc_kind == 'delivery_note':
+                label_kind = 'client_receipt' if doc.client_id else 'delivery_note'
+                party = (doc.client.name if doc.client_id and doc.client
+                         else doc.supplier.name if doc.supplier else '-')
+                note_number, url = doc.note_number, url_for('admin_delivery_note_print', note_id=doc.id)
+                line = dn_lines.get((doc.id, r.target_type, r.target_id))
+                if line:
+                    notes = line.notes
+                    unit_price = delivery_item_landed_price(line) if is_mat else None
+            elif r.doc_kind == 'client_note':
+                party = doc.client.name if doc.client else '-'
+                note_number, url = doc.note_number, url_for('admin_client_delivery_note_print', note_id=doc.id)
+                if direction == 'out':
+                    line = cn_lines.get((doc.id, r.target_type, r.target_id))
+                    if line:
+                        notes = line.notes
+                        unit_price = line.unit_price if is_mat else None
+                else:
+                    line = cn_lines.get((doc.id, 'remnant', r.target_id))
+                    notes = f'остатък от "{line.description_snapshot}"' if line else None
+            elif r.doc_kind == 'production_order':
+                party = 'Производство'
+                url = url_for('admin_production_orders', _anchor=f'job-{doc.id}')
+                notes = (f'{doc.quantity} бр. "{doc.detail.name if doc.detail else "-"}" '
+                         f'({doc.completed_by.username if doc.completed_by else "-"})')
+            elif r.doc_kind == 'order':
+                party, note_number = doc.customer_name, doc.order_number
+                url = url_for('admin_production_report', _anchor=f'order-{doc.id}') if doc.deleted_at is None else None
+                # the line's name only - the row's own quantity is the change, the running total would mislead
+                texts = [f'"{name}"' for line, name, ttype, tid in order_lines.get(doc.id, [])
+                         if (line.consumed_material_id == r.target_id if is_mat
+                             else (ttype, tid) == (r.target_type, r.target_id))]
+                notes = '; '.join(dict.fromkeys(texts)) or None
+            elif r.doc_kind == 'transfer':
+                other = doc.to_client if direction == 'out' else doc.from_client
+                party, note_number = _owner_label(other), doc.doc_number
+                notes = (f'Прехвърлен към {_owner_label(doc.to_client)}' if direction == 'out'
+                         else f'Прехвърлен от {_owner_label(doc.from_client)}')
+                # the protocol's print page is admin-only (admin_material_transfer_print())
+                url = url_for('admin_material_transfer_print', note_id=doc.id) if is_admin else None
+            elif r.doc_kind == 'scrap':
+                note_number = getattr(doc, 'doc_number', None)
+                if is_admin and 'admin_material_scrap_print' in app.view_functions:
+                    url = url_for('admin_material_scrap_print', note_id=doc.id)
+            if r.doc_kind == 'client_note' and direction == 'out':
+                label = CLIENT_NOTE_KINDS.get(doc.kind, CLIENT_NOTE_KINDS['issue'])
+            elif r.doc_kind == 'order' and doc.deleted_at and r.ts and r.ts >= doc.deleted_at:
+                label = 'Изтрита поръчка - сторно'      # the reversal rows of a soft-deleted order
+            else:
+                label = STOCK_MOVE_LABELS.get((label_kind, is_mat, direction), 'Движение')
+        out.append({
+            'id': r.id, 'ts': r.ts, 'date': to_local(r.ts).date() if r.ts else None,
+            'doc_kind': r.doc_kind, 'doc_id': r.doc_id if doc is not None else None,
+            'kind': label_kind, 'label': label, 'direction': direction, 'quantity': abs(r.quantity),
+            'badge': ('alert-success' if direction == 'in'
+                      else 'alert-warning' if r.doc_kind in _STOCK_MOVE_AMBER else 'alert-danger'),
+            'party': party or '-', 'note_number': note_number, 'url': url, 'unit_price': unit_price,
+            'notes': r.note or notes, 'user': users.get(r.user_id, '-'),
+            'balance': balances.get(r.id) if balances else None,
+        })
+    return out
+
+
+_STOCK_TARGET_MODELS = {v: k for k, v in STOCK_TARGET_TYPES.items()}
+
+
+def _stock_history(target_type, target_id, doc_filter=None):
+    """A target's ledger rows as display dicts (_describe_movements()), newest first. `balance` = the stock right
+    after each row, counted back from today's stock_quantity. doc_filter = (doc_kind, doc_id) keeps only that
+    document's rows (the "Проследи" ?order= link)."""
+    rows = (StockMovement.query.filter_by(target_type=target_type, target_id=target_id)
+            .order_by(StockMovement.ts.desc(), StockMovement.id.desc()).all())
+    target = db.session.get(_STOCK_TARGET_MODELS[target_type], target_id)
+    balance, balances = (target.stock_quantity or 0) if target else 0, {}
+    for r in rows:
+        balances[r.id] = balance
+        balance -= r.quantity
+    if doc_filter:
+        rows = [r for r in rows if (r.doc_kind, r.doc_id) == tuple(doc_filter)]
+    return _describe_movements(rows, balances)
+
+
+def _lot_lineage(material):
+    """{'up': the lots this one came from, root first (source_material chain; stops after 20 hops or a cycle),
+    'down': the lots born from this one}."""
+    up, seen, lot = [], {material.id}, material.source_material
+    while lot is not None and lot.id not in seen and len(up) < 20:
+        up.append(lot)
+        seen.add(lot.id)
+        lot = lot.source_material
+    return {'up': up[::-1],
+            'down': MaterialPrice.query.filter_by(source_material_id=material.id).order_by(MaterialPrice.id).all()}
+
+
+def _history_page(target_type, target):
+    """Shared render of the three history routes; ?order=<id> keeps only that order's rows."""
+    order_id = request.args.get('order', type=int)
+    order_filter = db.session.get(Order, order_id) if order_id else None
+    movements = _stock_history(target_type, target.id, ('order', order_id) if order_filter else None)
+    # detail / product: one ?order= link per order in the history
+    filter_orders = [] if target_type == 'material' else list(dict.fromkeys(
+        (m['doc_id'], m['note_number']) for m in movements if m['doc_kind'] == 'order' and m['doc_id']))
+    return render_template('admin_material_history.html', target_type=target_type, target=target,
+                           movements=movements, order_filter=order_filter, filter_orders=filter_orders,
+                           lineage=_lot_lineage(target) if target_type == 'material' else None,
+                           active_page='storage')
+
+
+@app.route('/admin/details/<int:detail_id>/history')
+@role_required(['admin', 'worker'])
+def admin_detail_history(detail_id):
+    """A Detail's stock movements from the ledger (see _stock_history())."""
+    return _history_page('detail', Detail.query.get_or_404(detail_id))
+
+
+@app.route('/admin/products/<int:product_id>/history')
+@role_required(['admin', 'worker'])
+def admin_product_history(product_id):
+    """A Product's stock movements from the ledger (see _stock_history())."""
+    return _history_page('product', Product.query.get_or_404(product_id))
+
+
+STOCK_MOVEMENTS_PAGE_LIMIT = 1000
+STOCK_TARGET_LABELS = {'material': 'Материал', 'detail': 'Детайл', 'product': 'Продукт'}
+STOCK_DOC_KIND_LABELS = {'delivery_note': 'Доставка', 'client_note': 'Протокол с клиент',
+                         'production_order': 'Производствена поръчка', 'order': 'Поръчка',
+                         'transfer': 'Прехвърляне', 'scrap': 'Брак', 'data': 'Корекция (данни)',
+                         'unknown': 'Без документ'}
+
+
+def _stock_movements_query(args):
+    """(query, filters) for the whole-ledger page / export from request.args: target_type, doc_kind, from / to
+    (YYYY-MM-DD, inclusive local days), q (the row's note, or the name of its material / detail / product),
+    target_type + target_id (the history pages link here). Newest first; the caller applies the page cap."""
+    f = {k: (args.get(k) or '').strip() for k in ('target_type', 'doc_kind', 'from', 'to', 'q')}
+    f['target_id'] = args.get('target_id', type=int)
+    if f['target_type'] not in STOCK_TARGET_TYPES.values():
+        f['target_type'] = ''
+    if f['doc_kind'] not in STOCK_DOC_KINDS:
+        f['doc_kind'] = ''
+    days = {}
+    for k in ('from', 'to'):
+        try:
+            days[k] = date.fromisoformat(f[k])
+        except ValueError:
+            f[k] = ''
+    query = StockMovement.query
+    if f['target_type']:
+        query = query.filter(StockMovement.target_type == f['target_type'])
+        if f['target_id']:
+            query = query.filter(StockMovement.target_id == f['target_id'])
+    if f['doc_kind']:
+        query = query.filter(StockMovement.doc_kind == f['doc_kind'])
+    if 'from' in days:
+        query = query.filter(StockMovement.ts >= _local_to_utc_naive(datetime.combine(days['from'], datetime.min.time())))
+    if 'to' in days:    # inclusive: up to the start of the next local day
+        query = query.filter(StockMovement.ts < _local_to_utc_naive(
+            datetime.combine(days['to'] + timedelta(days=1), datetime.min.time())))
+    if f['q']:
+        like = '%' + f['q'].replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_') + '%'
+        ilike = lambda col: col.ilike(like, escape='\\')
+        query = query.filter(db.or_(
+            ilike(StockMovement.note),
+            db.and_(StockMovement.target_type == 'material',
+                    StockMovement.target_id.in_(db.select(MaterialPrice.id).where(ilike(MaterialPrice.display_name)))),
+            db.and_(StockMovement.target_type == 'detail',
+                    StockMovement.target_id.in_(db.select(Detail.id).where(ilike(Detail.name)))),
+            db.and_(StockMovement.target_type == 'product',
+                    StockMovement.target_id.in_(db.select(Product.id).where(ilike(Product.name))))))
+    return query.order_by(StockMovement.ts.desc(), StockMovement.id.desc()), f
+
+
+def _stock_movements_listing(rows):
+    """[(row, display dict)] plus {(target_type, id): target} loaded once per type."""
+    targets = {}
+    for ttype, model in _STOCK_TARGET_MODELS.items():
+        ids = {r.target_id for r in rows if r.target_type == ttype}
+        if ids:
+            targets.update({(ttype, t.id): t for t in model.query.filter(model.id.in_(ids))})
+    return list(zip(rows, _describe_movements(rows))), targets
+
+
+def _stock_target_name(target):
+    return '-' if target is None else target.display_name if isinstance(target, MaterialPrice) else target.name
+
+
+@app.route('/admin/stock-movements')
+@role_required('admin')
+def admin_stock_movements():
+    """The whole stock ledger with filters (see _stock_movements_query()); capped at STOCK_MOVEMENTS_PAGE_LIMIT
+    rows - the .xlsx export has no cap."""
+    query, filters = _stock_movements_query(request.args)
+    rows = query.limit(STOCK_MOVEMENTS_PAGE_LIMIT + 1).all()
+    capped = len(rows) > STOCK_MOVEMENTS_PAGE_LIMIT
+    listing, targets = _stock_movements_listing(rows[:STOCK_MOVEMENTS_PAGE_LIMIT])
+    return render_template('admin_stock_movements.html', listing=listing, targets=targets, filters=filters,
+                           capped=capped, limit=STOCK_MOVEMENTS_PAGE_LIMIT, doc_kinds={k: STOCK_DOC_KIND_LABELS.get(k, k) for k in STOCK_DOC_KINDS},
+                           target_labels=STOCK_TARGET_LABELS, target_name=_stock_target_name,
+                           export_args=request.args, active_page='storage')
+
+
+@app.route('/admin/stock-movements/export')
+@role_required('admin')
+def admin_stock_movements_export():
+    """.xlsx of the same rows as the page (same filters), no row cap."""
+    query, _ = _stock_movements_query(request.args)
+    # ponytail: all matching rows are loaded at once (a few hundred thousand at most); chunk by id if it ever hurts
+    listing, targets = _stock_movements_listing(query.all())
+
+    def safe(v):
+        # a cell starting with = + - @ is a formula in Excel - prefix with '
+        return "'" + v if isinstance(v, str) and v[:1] in ('=', '+', '-', '@') else v
+
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet('Движения')
+    ws.append(['Дата', 'Вид цел', 'Цел', 'Количество', 'Документ', '№', 'Потребител', 'Бележка'])
+    for r, m in listing:
+        ws.append([to_local(r.ts).strftime('%Y-%m-%d %H:%M:%S') if r.ts else '', STOCK_TARGET_LABELS[r.target_type],
+                   safe(_stock_target_name(targets.get((r.target_type, r.target_id)))), r.quantity,
+                   safe(m['label']), safe(m['note_number'] or ''), safe(m['user']), safe(m['notes'] or '')])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True,
+                     download_name=f'stock_movements_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx',
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
 @app.route('/admin/content')
@@ -19179,6 +19454,8 @@ def admin_production_report():
             produced_qty = max(0, min(produced_qty, component.quantity_needed))
             stock_delta = produced_qty - component.quantity_produced
             component.quantity_produced = produced_qty
+            set_stock_document('order', component.order_item.order,
+                               note=f'корекция {stock_delta:+d}' if stock_delta < 0 else None)
             if stock_delta and component.detail:
                 _bump_stock(component.detail, stock_delta)
                 if not component.order_item.own_material:
@@ -19191,6 +19468,8 @@ def admin_production_report():
             produced_qty = max(0, min(produced_qty, order_item.quantity_ordered))
             stock_delta = produced_qty - order_item.quantity_produced
             order_item.quantity_produced = produced_qty
+            set_stock_document('order', order_item.order,
+                               note=f'корекция {stock_delta:+d}' if stock_delta < 0 else None)
             if stock_delta and order_item.stock_target:
                 _bump_stock(order_item.stock_target, stock_delta)
                 if not order_item.own_material:
@@ -19328,6 +19607,7 @@ def admin_order_remnants():
     if any(s['action'] == 'return' for s in sheets):
         _lock_numbering('erp')  # a remnant may become a new lot (ERP №) - before any row lock, see create_delivery_note()
     order = _lock_or_404(Order, order_id)
+    set_stock_document('order', order, note='остатък от лист')
     if order.deleted_at:
         return refuse('Поръчката е изтрита.')
     lot = _lock_or_404(MaterialPrice, material_id)
@@ -19430,6 +19710,7 @@ def admin_order_remnant_undo(remnant_id):
     """
     decision = db.session.get(OrderMaterialRemnant, remnant_id) or abort(404)
     order = _lock_or_404(Order, decision.order_id)
+    set_stock_document('order', order, note='остатък от лист')
     back_to = redirect(url_for('admin_production_report') + f'#order-{order.id}')
     if order.deleted_at or order.status == 'cancelled':
         flash('Поръчката е отказана или изтрита.', 'danger')
@@ -19770,6 +20051,7 @@ def admin_cut_sheet(sheet_id):
 
     sheet = db.session.get(OrderCutSheet, sheet_id) or abort(404)
     order = _lock_or_404(Order, sheet.order_id)
+    set_stock_document('order', order)
     if order.deleted_at or order.status == 'cancelled':
         return refuse('Поръчката е отказана или изтрита.')
     _lock_order_lines(order)
@@ -19810,7 +20092,7 @@ def admin_cut_sheet(sheet_id):
         row.material_consumed = (row.material_consumed or 0) + share * count
         row.consumed_material_id = lot.id
         lines.append(f'{_row_name(row)}: +{qty * count} бр.')
-    _bump_stock(lot, -count)
+    _bump_stock(lot, -count, note=f'лист {sheet.seq} от разкроя')
     names = _negative_client_lots({('material', lot.id)}, details=False)
     if names:
         return refuse(f'Отказано: наличността на клиентска партида би станала отрицателна ({", ".join(names)}).')
@@ -19860,6 +20142,7 @@ def admin_uncut_sheet(sheet_id):
 
     sheet = db.session.get(OrderCutSheet, sheet_id) or abort(404)
     order = _lock_or_404(Order, sheet.order_id)
+    set_stock_document('order', order)
     if order.deleted_at or order.status == 'cancelled':
         return refuse('Поръчката е отказана или изтрита.')
     _lock_order_lines(order)
@@ -19887,7 +20170,7 @@ def admin_uncut_sheet(sheet_id):
         if _remnant_lot_used(lots[lot_id], count):
             return refuse(f'Отказано: остатъкът "{format_material_option(lots[lot_id])}" от лист {sheet.seq} вече е '
                           f'използван или преместен - листът не може да бъде върнат.')
-        _bump_stock(lots[lot_id], -count)
+        _bump_stock(lots[lot_id], -count, note='остатък от лист')
     undone = ''
     if decision:
         undone = f', решението за остатъка е отменено ({decision.scrap_count} брак, {len(decision.returned)} върнати парчета)'
@@ -19903,7 +20186,7 @@ def admin_uncut_sheet(sheet_id):
         if not row.quantity_produced:
             row.material_consumed, row.consumed_material_id = 0.0, None
         lines.append(f'{_row_name(row)}: -{pieces} бр.')
-    _bump_stock(lot, sheet.copies)
+    _bump_stock(lot, sheet.copies, note=f'лист {sheet.seq} от разкроя')
     touched = {('material', m) for m in lots} | {('detail', t_id) for model, t_id in targets if model is Detail}
     names = _negative_client_lots(touched)
     if names:
@@ -20363,6 +20646,7 @@ def admin_order_issue(order_id):
                               note_number=order.order_number, note_date=datetime.now(APP_TZ).date())
     db.session.add(note)
     db.session.flush()
+    set_stock_document('client_note', note)
     added_any, log_parts, log_detail_lines, errors = _apply_client_delivery_note_items(note, rows)
     if errors or not added_any:
         db.session.rollback()
@@ -20421,6 +20705,7 @@ def admin_delete_order(order_id):
         if order.request_file:
             files.append(os.path.join(app.config['ORDER_ITEM_FILE_FOLDER'], order.request_file))
         number = order.order_number
+        _drop_stock_rows('order', order.id)   # a produced-then-corrected-to-0 order leaves +N/-N rows
         db.session.delete(order)
         db.session.commit()
         _remove_files(files)
@@ -20428,6 +20713,10 @@ def admin_delete_order(order_id):
         flash(f'Поръчка {number} е изтрита.', 'success')
         return redirect(url_for('admin_production_report'))
 
+    set_stock_document('order', order)   # the reversal's rows stay with the soft-deleted order
+    # set before the reversal: its rows' ts must be >= deleted_at (the ledger labels them "сторно" by that)
+    order.deleted_at = datetime.utcnow()
+    order.deleted_by_id = current_user.id
     # every lot / detail / product it moves, locked in one stable order (ids ascending per table)
     returned = [Counter(s['material_id'] for s in r.returned) for r in remnants]
     lot_ids = ({r.consumed_material_id for r, _ in rows if r.material_consumed and r.consumed_material_id}
@@ -20445,9 +20734,9 @@ def admin_delete_order(order_id):
                 flash(f'Отказано: остатъкът "{format_material_option(lots[lot_id])}" от поръчка {order.order_number} '
                       f'вече е използван или преместен - поръчката не може да бъде изтрита.', 'danger')
                 return redirect(url_for('admin_production_report'))
-            _bump_stock(lots[lot_id], -count)
+            _bump_stock(lots[lot_id], -count, note='остатък от лист')
         if r.extra_taken:
-            _bump_stock(lots[r.material_id], r.extra_taken)
+            _bump_stock(lots[r.material_id], r.extra_taken, note='остатък от лист')
     lines = []
     for r, target in rows:
         if r.quantity_produced and target:
@@ -20462,8 +20751,6 @@ def admin_delete_order(order_id):
         return refusal
     for reservation in list(order.material_reservations):   # released - the material is back in the lots
         db.session.delete(reservation)
-    order.deleted_at = datetime.utcnow()
-    order.deleted_by_id = current_user.id
     db.session.commit()
     log_action(f'Изтрита поръчка {order.order_number} с производство - наличностите са върнати'
                + (f', {len(remnants)} решение(я) за остатък сторнирани' if remnants else ''),
@@ -20644,6 +20931,7 @@ def complete_production_order(order_id):
     counted in whole sheets, not a running m² total.
     """
     job = _lock_or_404(ProductionOrder, order_id)
+    set_stock_document('production_order', job)
     if job.status == 'done':
         flash('Тази задача вече е завършена.', 'danger')
         return redirect(url_for('admin_production_orders'))
@@ -20701,6 +20989,7 @@ def delete_production_order(order_id):
     from production" movement - see ProductionOrder's docstring.
     """
     job = _lock_or_404(ProductionOrder, order_id)
+    set_stock_document('production_order', job)   # a reversal's rows stay with the job (reversed_at)
 
     if job.status == 'done':
         if job.reversed_at is not None:
@@ -22990,6 +23279,8 @@ def admin_delete_material(key):
         used_in.append('поръчка (изразходван материал)')
     if OrderItem.query.filter_by(material_key=material.key).first():
         used_in.append('поръчка (избран материал на ред)')
+    if MaterialPrice.query.filter_by(source_material_id=material.id).first():
+        used_in.append('партида, произлязла от нея')
     if used_in:
         flash(f'Материалът "{material.display_name}" се използва в поне една {", ".join(used_in)} '
               f'и не може да бъде изтрит.', 'danger')
