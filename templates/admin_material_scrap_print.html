@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>Протокол за брак № {{ note.doc_number }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    {% include 'partials/print_doc.html' %}
+    {% from 'partials/company.html' import party, client_party %}
+</head>
+<body class="doc-page">
+{% include 'partials/navbar.html' %}
+
+<div class="doc-toolbar no-print">
+    <a href="{{ url_for('admin_material_scraps') }}" class="btn-secondary" style="padding: 10px 18px; border-radius: var(--border-radius-sm); font-weight: 600; font-size: 0.88rem;">← Обратно</a>
+    <button class="btn-submit" style="padding: 12px 24px;" onclick="window.print()">Печат / PDF</button>
+</div>
+
+{% set doc_date = note.scrap_date or ((note.created_at|local) if note.created_at else none) %}
+<div class="doc-sheet">
+<table class="doc-frame">
+    <thead><tr><td>{% include 'partials/doc_header.html' %}</td></tr></thead>
+    <tbody><tr><td class="doc-body">
+
+    <div class="doc-titlebar">
+        <div>
+            <div class="doc-title">Протокол за брак</div>
+            <div class="doc-subtitle">бракуване на материал / детайли / продукти</div>
+        </div>
+        <table class="doc-meta">
+            <tr><td>Номер</td><td>{{ note.doc_number }}</td></tr>
+            {% if doc_date %}<tr><td>Дата</td><td>{{ doc_date.strftime('%d.%m.%Y') }}</td></tr>{% endif %}
+            <tr><td>Причина</td><td>{{ note.reason }}</td></tr>
+        </table>
+    </div>
+
+    <div class="doc-parties">
+        {% if note.client %}{{ client_party('Собственик на материала', note.client) }}{{ party('Съхранител') }}{% else %}{{ party('Собственик') }}{% endif %}
+    </div>
+
+    <table class="doc-table">
+        <thead>
+        <tr><th class="idx">№</th><th>Наименование</th><th class="num">Количество</th><th>Причина</th>
+            {% if priced %}<th class="num">Ед. стойност</th><th class="num">Стойност</th>{% endif %}</tr>
+        </thead>
+        <tbody>
+        {% for item in note.items %}
+        {% set target = item.target %}
+        <tr>
+            <td class="idx">{{ loop.index }}</td>
+            <td>{{ item.description_snapshot }}{% set _nums = catalog_numbers_for(item.target_type, item.target_id) %}{% if _nums %}<div class="muted" style="font-size: .85em;">{{ _nums }}</div>{% endif %}
+                {% if item.pieces %}<div class="muted" style="font-size: .85em;">Запазени парчета:
+                    {% for p in item.pieces %}{{ p.width|num3 }}×{{ p.height|num3 }} × {{ p.count|num3 }} → партида {{ p.material.display_name }}{% if not loop.last %}; {% endif %}{% endfor %}</div>{% endif %}</td>
+            <td class="num">{% if item.target_type == 'material' and target %}{{ material_qty_text(target, item.quantity, places=2) }}{% else %}{{ item.quantity|num3 }} бр.{% endif %}</td>
+            <td>{{ item.reason or note.reason }}</td>
+            {% if priced %}<td class="num">{{ (item.unit_value or 0)|money }}</td><td class="num">{{ item.value|money }}</td>{% endif %}
+        </tr>
+        {% endfor %}
+        {% if priced %}
+        <tr><td colspan="5" class="num"><strong>Бракувана стойност</strong></td><td class="num"><strong>{{ note.total_value|money }}</strong></td></tr>
+        {% endif %}
+        </tbody>
+    </table>
+
+    {% if note.notes %}<div class="doc-notes"><p>{{ note.notes }}</p></div>{% endif %}
+
+    {% set save_url = url_for('scrap_signatures', note_id=note.id) %}
+    {% include 'partials/note_signatures.html' %}
+
+    </td></tr></tbody>
+</table>
+</div>
+</body>
+</html>

@@ -13,7 +13,7 @@ from werkzeug.security import generate_password_hash
 
 from app import (app as flask_app, db, User, Client, Supplier, MaterialPrice, Detail, DeliveryNote, DeliveryNoteItem,
                  ClientDeliveryNote, ClientDeliveryNoteItem, ProductionOrder, Order, OrderItem, MaterialTransfer,
-                 MaterialTransferItem, StockMovement, limiter, seed_material_types)
+                 MaterialTransferItem, MaterialScrap, StockMovement, limiter, seed_material_types)
 
 
 @pytest.fixture
@@ -46,7 +46,8 @@ def ids():
         gone = Order(order_number='ORD-GONE', customer_name='Клиент А', user_id=admin.id,
                      deleted_at=datetime.utcnow())
         transfer = MaterialTransfer(number=1, to_client_id=client.id, created_by_id=admin.id)
-        db.session.add_all([dn, cdn, job, live, gone, transfer])
+        scrap = MaterialScrap(number=1, reason='дефект', created_by_id=admin.id)
+        db.session.add_all([dn, cdn, job, live, gone, transfer, scrap])
         db.session.flush()
         db.session.add_all([
             DeliveryNoteItem(delivery_note_id=dn.id, target_type='material', target_id=steel.id, quantity=5,
@@ -65,10 +66,11 @@ def ids():
                             for kind, doc_id, q in (('delivery_note', dn.id, 5), ('client_note', cdn.id, -1),
                                                     ('production_order', job.id, -1), ('order', live.id, -0.01),
                                                     ('order', gone.id, -0.01), ('order', gone.id, 0.01),
-                                                    ('transfer', transfer.id, -1), ('transfer', transfer.id, 1))])
+                                                    ('transfer', transfer.id, -1), ('transfer', transfer.id, 1),
+                                                    ('scrap', scrap.id, -1))])
         db.session.commit()
         yield {'steel': steel.id, 'dn': dn.id, 'cdn': cdn.id, 'job': job.id, 'live': live.id, 'gone': gone.id,
-               'transfer': transfer.id}
+               'transfer': transfer.id, 'scrap': scrap.id}
         db.session.remove()
         db.drop_all()
 
@@ -97,6 +99,16 @@ def test_worker_gets_no_link_to_the_admin_only_transfer_print(ids):
         page = _page('qa_worker', ids['steel'])
     assert f'/admin/delivery-notes/{ids["dn"]}/print' in page
     assert '/admin/material-transfers/' not in page
+
+
+def test_scrap_row_links_to_print_for_admin_only(ids):
+    # one app context per page: flask-login caches current_user in g, which a shared context would carry over
+    with flask_app.app_context():
+        admin_page = _page('qa_admin', ids['steel'])
+    with flask_app.app_context():
+        worker_page = _page('qa_worker', ids['steel'])
+    assert f'href="/admin/scrap/{ids["scrap"]}">40000001</a>' in admin_page
+    assert '40000001' in worker_page and f'/admin/scrap/{ids["scrap"]}' not in worker_page
 
 
 def test_production_job_row_has_the_anchor(ids):

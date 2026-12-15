@@ -52,7 +52,7 @@
                 {% for product in products %}
                 <tr data-search="{{ (product.name ~ ' ' ~ catalog_numbers(product)) | lower }}">
                     <td>{{ elink('product', product.id, product.name) }}{% set _nums = catalog_numbers(product) %}{% if _nums %}<div class="text-small text-muted">{{ _nums }}</div>{% endif %}</td>
-                    <td class="text-center"><a href="{{ url_for('admin_product_history', product_id=product.id) }}" title="История на наличността">{{ product.stock_quantity|round(2) }}</a></td>
+                    <td class="text-center"><a href="{{ url_for('admin_product_history', product_id=product.id) }}" title="История на наличността">{{ product.stock_quantity|round(2) }}</a>{% if current_user.is_admin and (product.stock_quantity or 0) > 0 %} <a href="{{ url_for('admin_material_scraps', dialog='new', product=product.id) }}" class="text-small" title="Протокол за брак">Бракувай</a>{% endif %}</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="2" class="text-center no-data">Няма добавени продукти.</td></tr>

@@ -56,7 +56,7 @@
                     <td>{{ elink('detail', detail.id, detail.name) }}{% set _nums = catalog_numbers(detail) %}{% if _nums %}<div class="text-small text-muted">{{ _nums }}</div>{% endif %}</td>
                     <td>{{ detail.material.display_name if detail.material else '-' }}</td>
                     <td>{{ format_cut_dimensions(detail.width, detail.height, detail.material.type if detail.material else 'sheets') }}</td>
-                    <td class="text-center"><a href="{{ url_for('admin_detail_history', detail_id=detail.id) }}" title="История на наличността">{{ detail.stock_quantity|round(2) }}</a></td>
+                    <td class="text-center"><a href="{{ url_for('admin_detail_history', detail_id=detail.id) }}" title="История на наличността">{{ detail.stock_quantity|round(2) }}</a>{% if current_user.is_admin and (detail.stock_quantity or 0) > 0 %} <a href="{{ url_for('admin_material_scraps', dialog='new', detail=detail.id) }}" class="text-small" title="Протокол за брак">Бракувай</a>{% endif %}</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="4" class="text-center no-data">Няма добавени детайли.</td></tr>

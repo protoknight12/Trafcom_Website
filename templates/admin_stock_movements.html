@@ -61,7 +61,7 @@
             {% if filters.target_id %}<input type="hidden" name="target_id" value="{{ filters.target_id }}">{% endif %}
             <button type="submit" class="btn-primary">Филтрирай</button>
             <a href="{{ url_for('admin_stock_movements') }}" class="btn-secondary" id="movementsClear">Изчисти</a>
-            <a href="{{ url_for('admin_stock_movements_export', **export_args.to_dict()) }}" class="btn-secondary">Изтегли .xlsx</a>
+            <a href="{{ url_for('admin_stock_movements_export', **export_args) }}" class="btn-secondary">Изтегли .xlsx</a>
         </form>
 
         {% if filters.target_id %}

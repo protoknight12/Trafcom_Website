@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>Протоколи за брак - Trafcom DXF</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+        .add-item-row { display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
+        .add-item-row .form-group { flex: 1; min-width: 180px; margin-bottom: 0; }
+        .add-item-row .form-group.qty-field { flex: 0 0 140px; min-width: 100px; }
+    </style>
+</head>
+<body>
+{% set subnav = 'catalog' %}
+{% include 'partials/navbar.html' %}
+
+<main class="admin-container">
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <div class="flash-messages">
+        {% for category, message in messages %}
+        <div class="alert alert-{{ category }}">{{ message }}</div>
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% endwith %}
+
+    <section class="admin-card" id="scrapSection" data-dialog-section="+ Нов протокол">
+        <h3 data-dialog-title>Нов протокол за брак</h3>
+        <p class="section-subtitle">Бракуваното количество излиза от наличността. Протоколът е или наш (само наши партиди, детайли и продукти), или на един клиент (само негови). От лист може да се запазят използваеми парчета - те стават партида „остатък“.</p>
+
+        <form action="{{ url_for('create_material_scrap') }}" method="POST" id="scrapForm" data-once>
+            {% include 'partials/csrf_field.html' %}
+            <div class="add-item-row" style="margin-bottom: 16px;">
+                <div class="form-group">
+                    <label for="scrap_date">Дата (празно = днес)</label>
+                    <input type="date" id="scrap_date" name="scrap_date">
+                </div>
+                <div class="form-group" style="flex: 2;">
+                    <label for="scrap_reason">Причина *</label>
+                    <input type="text" id="scrap_reason" name="reason" maxlength="255" required>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="scrap_notes">Бележка (по избор)</label>
+                <input type="text" id="scrap_notes" name="notes" maxlength="255">
+            </div>
+
+            <div class="add-item-row">
+                <div class="form-group" style="flex: 0 0 150px; min-width: 130px;">
+                    <label for="sc_type">Вид</label>
+                    <select id="sc_type" data-remember="off">
+                        <option value="material">Материал</option>
+                        <option value="detail">Детайл</option>
+                        <option value="product">Продукт</option>
+                    </select>
+                </div>
+                <div class="form-group" id="scMaterialGroup">
+                    <label for="sc_material">Материал (партида) *</label>
+                    <select id="sc_material" data-picker="material">
+                        <option value="">-- Изберете материал --</option>
+                        {% for type_key, group in materials|groupby('type') %}
+                        <optgroup label="{{ material_type_label(type_key) }}">
+                            {% for m in group %}
+                            <option value="{{ m.id }}" data-owner="{{ m.owner_client_id or '' }}"
+                                    data-owner-name="{{ m.owner_client.name if m.owner_client else 'Трафком' }}"
+                                    data-stock="{{ m.stock_quantity or 0 }}" data-stock-kg="{{ material_stock_kg(m)|num3 }}"
+                                    data-grade="{{ m.grade.name if m.grade else 'Без вид' }}" data-brand="{{ m.brand or '' }}"
+                                    data-t="{{ m.thickness_mm if m.thickness_mm is not none else '' }}"
+                                    data-type="{{ m.type }}" data-unit="{{ material_price_unit(m.type) }}"
+                                    data-w="{{ m.sheet_width_mm if m.sheet_width_mm is not none else '' }}"
+                                    data-h="{{ m.sheet_length_mm if m.sheet_length_mm is not none else '' }}"
+                                    data-hm="{{ m.height_mm or '' }}" data-weight="{{ m.weight_kg or '' }}"
+                                    data-density="{{ material_density(m) or '' }}">{{ format_material_option(m) }} (наличност: {{ material_qty_text(m) }})</option>
+                            {% endfor %}
+                        </optgroup>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group" id="scDetailGroup" hidden>
+                    <label for="sc_detail">Детайл *</label>
+                    <select id="sc_detail" data-picker="detail">
+                        <option value="">-- Изберете детайл --</option>
+                        {% for d in details %}
+                        <option value="{{ d.id }}" data-owner="{{ d.owner_client_id or '' }}"
+                                data-owner-name="{{ d.owner_client.name if d.owner_client else 'Трафком' }}"
+                                data-stock="{{ d.stock_quantity or 0 }}"{% if d.material %} data-material="{{ d.material.display_name }}"{% endif %}>{{ d.name }} (наличност: {{ (d.stock_quantity or 0)|num3 }} бр.)</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group" id="scProductGroup" hidden>
+                    <label for="sc_product">Продукт *</label>
+                    <select id="sc_product" data-picker="product">
+                        <option value="">-- Изберете продукт --</option>
+                        {% for p in products %}
+                        <option value="{{ p.id }}" data-owner="{{ p.owner_client_id or '' }}"
+                                data-owner-name="{{ p.owner_client.name if p.owner_client else 'Трафком' }}"
+                                data-stock="{{ p.stock_quantity or 0 }}">{{ p.name }} (наличност: {{ (p.stock_quantity or 0)|num3 }} бр.)</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group qty-field">
+                    <label for="sc_qty">Количество</label>
+                    <input type="number" id="sc_qty" value="1" min="0.001" step="0.001">
+                    <div class="text-muted text-small" id="sc_qty_text"></div>
+                </div>
+                <div class="form-group">
+                    <label for="sc_row_reason">Причина за реда (по избор)</label>
+                    <input type="text" id="sc_row_reason" maxlength="255">
+                </div>
+                <div class="form-group" style="flex: 0 0 auto;">
+                    <button type="button" class="btn-secondary" id="scAddBtn" style="padding: 12px 20px;">+ Добави</button>
+                </div>
+            </div>
+            <div id="scKeepWrap" hidden style="margin-top: 10px;">
+                <label class="text-small" style="display: flex; gap: 8px; align-items: center;">
+                    <input type="checkbox" id="scKeep"> Запазени парчета
+                </label>
+                <div class="text-muted text-small">Парчетата се въвеждат за ЕДИН лист и важат за всеки от бракуваните листове (брой парчета × брой листове). Остатъкът от листа е брак. Количеството трябва да е цяло число листове.</div>
+                <div id="scPiecesHost"></div>
+            </div>
+
+            <div class="table-responsive" style="margin-top: 20px;">
+                <table class="data-table" data-table-tools="off">
+                    <thead><tr><th>Наименование</th><th class="text-center">Количество</th><th>Причина / парчета</th><th class="text-right">Действие</th></tr></thead>
+                    <tbody id="scBody"></tbody>
+                </table>
+            </div>
+
+            <input type="hidden" name="items_json" id="scItemsJson">
+            <button type="submit" class="btn-submit" style="width: 100%; margin-top: 16px;" id="scSubmit" data-dialog-submit disabled>Запиши протокола и бракувай</button>
+        </form>
+    </section>
+
+    <section class="admin-card">
+        <h3>Протоколи за брак</h3>
+        {% if scraps %}
+        <div class="table-responsive">
+            <table class="users-table">
+                <thead>
+                <tr><th>№</th><th>Дата</th><th>Собственик</th><th>Редове</th><th class="text-right">Стойност</th><th>Автор</th><th class="text-right">Действие</th></tr>
+                </thead>
+                <tbody>
+                {% for s in scraps %}
+                <tr>
+                    <td><a href="{{ url_for('admin_material_scrap_print', note_id=s.id) }}">{{ s.doc_number }}</a></td>
+                    <td>{{ (s.scrap_date or (s.created_at|local)).strftime('%d.%m.%Y') }}</td>
+                    <td>{{ s.client.name if s.client else 'Трафком' }}</td>
+                    <td>
+                        {% for it in s.items %}
+                        {% set target = it.target %}
+                        <div>{{ it.description_snapshot }} × {% if it.target_type == 'material' and target %}{{ material_qty_text(target, it.quantity) }}{% else %}{{ it.quantity|num3 }} бр.{% endif %}
+                            {%- if it.reason %} <span class="text-muted text-small">({{ it.reason }})</span>{% endif %}</div>
+                        {% for p in it.pieces %}
+                        <div class="text-muted text-small">запазени: {{ p.width|num3 }}×{{ p.height|num3 }} × {{ p.count }} → партида #{{ p.material_id }}</div>
+                        {% endfor %}
+                        {% endfor %}
+                        <div class="text-muted text-small">{{ s.reason }}{% if s.notes %} · {{ s.notes }}{% endif %}</div>
+                    </td>
+                    <td class="text-right">{% if s.client %}-{% else %}{{ s.total_value|money }}{% endif %}</td>
+                    <td>{{ s.created_by.full_name if s.created_by else '' }}</td>
+                    <td class="text-right" style="white-space: nowrap;">
+                        <a href="{{ url_for('admin_material_scrap_print', note_id=s.id) }}" class="btn-secondary" style="padding: 4px 10px;">Печат</a>
+                        <form method="POST" action="{{ url_for('delete_material_scrap', note_id=s.id) }}" style="display: inline;"
+                              data-confirm="Изтриване на протокол № {{ s.doc_number }}? Наличностите ще бъдат върнати.">
+                            {% include 'partials/csrf_field.html' %}
+                            <button type="submit" class="btn-delete" style="padding: 6px 12px; font-size: 0.85rem;">Изтрий</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="no-data text-center">Няма записани протоколи.</p>
+        {% endif %}
+    </section>
+</main>
+
+<script src="{{ url_for('static', filename='js/material_weight.js') }}"></script>
+<script>
+(function () {
+    const TYPES = {{ material_types_js()|tojson }};
+    const typeSel = document.getElementById('sc_type');
+    const sels = {material: document.getElementById('sc_material'), detail: document.getElementById('sc_detail'),
+                  product: document.getElementById('sc_product')};
+    const groups = {material: document.getElementById('scMaterialGroup'), detail: document.getElementById('scDetailGroup'),
+                    product: document.getElementById('scProductGroup')};
+    const qtyEl = document.getElementById('sc_qty');
+    const qtyText = document.getElementById('sc_qty_text');
+    const rowReason = document.getElementById('sc_row_reason');
+    const keepWrap = document.getElementById('scKeepWrap');
+    const keep = document.getElementById('scKeep');
+    const host = document.getElementById('scPiecesHost');
+    const body = document.getElementById('scBody');
+    const submit = document.getElementById('scSubmit');
+    let lines = [];
+    let piecesBox = null;
+    let piecesKey = '';
+    let pending = new URLSearchParams(window.location.search);
+
+    function cur() { return sels[typeSel.value]; }
+    function opt(type, id) { return sels[type].querySelector('option[value="' + id + '"]'); }
+    function text(type, id, q) {
+        const o = opt(type, id);
+        if (type === 'material' && o) return MaterialKg.qtyText(q, MaterialKg.optionParams(o, TYPES));
+        return q + ' бр.';
+    }
+    function sheetDims(o) {
+        const w = parseFloat(o.dataset.w), h = parseFloat(o.dataset.h);
+        return (o.dataset.unit === 'm2' && w > 0 && h > 0) ? {w: w, h: h} : null;
+    }
+    function r3(x) { return Math.round(x * 1000) / 1000; }
+
+    // ---- the pieces of ONE sheet (trimmed from production_report.html's remnantPieces()) ----
+    function makePieces(g) {
+        const box = document.createElement('div');
+        box.style.marginTop = '6px';
+        const list = document.createElement('div');
+        const summary = document.createElement('div');
+        summary.className = 'text-small';
+        summary.style.marginTop = '4px';
+        const sheetM2 = g.w * g.h / 1e6;
+        function update() {
+            const pieces = box.readPieces();
+            const area = pieces.reduce(function (s, p) {
+                return s + ((p.width > 0 && p.height > 0 && p.count > 0) ? p.width * p.height * p.count / 1e6 : 0);
+            }, 0);
+            const n = pieces.reduce(function (s, p) { return s + (p.count > 0 ? p.count : 0); }, 0);
+            summary.textContent = 'Парчета: ' + n + ' бр., ' + r3(area) + ' m² · Брак: ' + r3(Math.max(0, sheetM2 - area)) + ' m² (на лист)';
+            summary.style.color = area > sheetM2 + 1e-9 ? 'var(--danger-text, #e57373)' : '';
+        }
+        function addPiece() {
+            const row = document.createElement('div');
+            row.className = 'sc-piece';
+            row.style.cssText = 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px;';
+            [['width', 'Ширина (mm)', g.w, '110px'], ['height', 'Височина (mm)', g.h, '110px'], ['count', 'Брой', null, '60px']].forEach(function (f) {
+                const label = document.createElement('label');
+                const input = document.createElement('input');
+                input.type = 'number';
+                input.min = f[0] === 'count' ? '1' : '10';
+                if (f[0] === 'count') input.max = '50';
+                input.step = f[0] === 'count' ? '1' : 'any';
+                if (f[0] === 'count') input.value = '1';
+                input.dataset.field = f[0];
+                input.style.cssText = 'width: ' + f[3] + '; margin-left: 6px;';
+                if (f[2]) input.placeholder = 'до ' + f[2];
+                input.addEventListener('input', update);
+                label.append(f[1], input);
+                row.appendChild(label);
+            });
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'btn-delete';
+            del.style.cssText = 'padding: 2px 8px;';
+            del.textContent = '✕';
+            del.title = 'Премахни парчето';
+            del.addEventListener('click', function () { if (list.children.length > 1) row.remove(); update(); });
+            row.appendChild(del);
+            list.appendChild(row);
+            update();
+        }
+        box.readPieces = function () {
+            return Array.from(list.querySelectorAll('.sc-piece')).map(function (row) {
+                const v = function (f) { return parseFloat(row.querySelector('[data-field=' + f + ']').value); };
+                return {width: v('width'), height: v('height'), count: v('count')};
+            });
+        };
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.className = 'btn-secondary';
+        add.style.cssText = 'padding: 4px 10px; font-size: 0.8rem;';
+        add.textContent = '+ Парче';
+        add.addEventListener('click', addPiece);
+        box.append(list, add, summary);
+        addPiece();
+        return box;
+    }
+    // Same checks as the server's _parse_sheet_pieces(); '' = fine.
+    function piecesError(g, pieces) {
+        const limits = [g.w, g.h].sort(function (a, b) { return a - b; });
+        let area = 0;
+        if (pieces.reduce(function (s, p) { return s + (p.count || 0); }, 0) > 50) return 'най-много 50 парчета на лист.';
+        for (const p of pieces) {
+            if (!(p.width >= 10 && p.height >= 10)) return 'въведете ширина и височина на всяко парче (поне 10 mm).';
+            if (!(Number.isInteger(p.count) && p.count >= 1 && p.count <= 50)) return 'броят на парчето трябва да е цяло число от 1 до 50.';
+            const s = [p.width, p.height].sort(function (a, b) { return a - b; });
+            if (s[0] > limits[0] || s[1] > limits[1]) return 'парче ' + p.width + 'x' + p.height + ' е по-голямо от листа.';
+            area += p.width * p.height * p.count;
+        }
+        if (area > limits[0] * limits[1] * (1 + 1e-9)) return 'парчетата са по-големи от целия лист.';
+        return '';
+    }
+
+    function syncRow() {
+        Object.keys(groups).forEach(function (k) { groups[k].hidden = k !== typeSel.value; });
+        const o = cur().selectedOptions[0];
+        const dims = o && o.value && typeSel.value === 'material' ? sheetDims(o) : null;
+        keepWrap.hidden = !dims;
+        if (!dims) { keep.checked = false; }
+        // rebuild the pieces only when the lot / keep state changed - typing a quantity must not drop them
+        const key = typeSel.value + ':' + cur().value + ':' + (dims && keep.checked ? 1 : 0);
+        if (key !== piecesKey) {
+            piecesKey = key;
+            host.replaceChildren();
+            piecesBox = null;
+            if (dims && keep.checked) { piecesBox = makePieces(dims); host.appendChild(piecesBox); }
+        }
+        const q = parseFloat(qtyEl.value);
+        qtyText.textContent = cur().value && q > 0 ? text(typeSel.value, cur().value, q) : '';
+    }
+    function render() {
+        body.replaceChildren();
+        lines.forEach(function (l, i) {
+            const tr = document.createElement('tr');
+            const name = document.createElement('td');
+            const o = opt(l.type, l.id);
+            name.textContent = o ? o.textContent.replace(/\s*\(наличност:[^)]*\)\s*$/, '') : l.id;
+            const q = document.createElement('td');
+            q.className = 'text-center';
+            q.textContent = text(l.type, l.id, l.quantity);
+            const info = document.createElement('td');
+            info.className = 'text-small';
+            info.textContent = (l.reason || '') + (l.pieces.length ? ' · запазени на лист: ' + l.pieces.map(function (p) {
+                return p.width + '×' + p.height + ' × ' + p.count;
+            }).join(', ') : '');
+            const act = document.createElement('td');
+            act.className = 'text-right';
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'btn-delete';
+            del.textContent = 'Премахни';
+            del.addEventListener('click', function () { lines.splice(i, 1); render(); });
+            act.appendChild(del);
+            tr.append(name, q, info, act);
+            body.appendChild(tr);
+        });
+        document.getElementById('scItemsJson').value = JSON.stringify(lines.map(function (l) {
+            return {type: l.type, id: parseInt(l.id, 10), quantity: l.quantity, reason: l.reason, pieces: l.pieces};
+        }));
+        submit.disabled = !lines.length;
+    }
+
+    typeSel.addEventListener('change', syncRow);
+    Object.keys(sels).forEach(function (k) { sels[k].addEventListener('change', syncRow); });
+    keep.addEventListener('change', syncRow);
+    qtyEl.addEventListener('input', syncRow);
+    document.getElementById('scAddBtn').addEventListener('click', function () {
+        const type = typeSel.value, id = cur().value, q = parseFloat(qtyEl.value);
+        if (!id || !(q > 0)) return;
+        const o = opt(type, id);
+        const owner = o.dataset.owner || '';
+        if (lines.length && owner !== lines[0].owner) {
+            alert('Протоколът е само за един собственик: ' + lines[0].ownerName + '. Редът е на ' + o.dataset.ownerName + '.');
+            return;
+        }
+        const stock = parseFloat(o.dataset.stock) || 0;
+        const already = lines.filter(function (l) { return l.type === type && l.id === id; })
+                             .reduce(function (s, l) { return s + l.quantity; }, 0);
+        if (q + already > stock + 1e-6) { alert('Наличността е ' + text(type, id, stock) + '.'); return; }
+        let pieces = [];
+        if (piecesBox && keep.checked) {
+            if (!Number.isInteger(q)) { alert('С парчета количеството трябва да е цяло число листове.'); return; }
+            pieces = piecesBox.readPieces();
+            const err = piecesError(sheetDims(o), pieces);
+            if (err) { alert(err); return; }
+        } else if (type !== 'material' && !Number.isInteger(q)) {
+            alert('Количеството трябва да е цяло число.');
+            return;
+        }
+        lines.push({type: type, id: id, quantity: q, reason: rowReason.value.trim(), pieces: pieces,
+                    owner: owner, ownerName: o.dataset.ownerName});
+        cur().value = '';
+        rowReason.value = '';
+        keep.checked = false;
+        render();
+        syncRow();
+    });
+
+    // ?dialog=new&lot=ID | detail=ID | product=ID (the "Бракувай" links on the storage pages): preselect after the
+    // dialog opened (form_dialog.js resets the form first).
+    document.addEventListener('dialog-open', function (e) {
+        if (!e.target.contains(typeSel)) return;
+        lines = [];
+        piecesKey = '';
+        const pick = [['lot', 'material'], ['detail', 'detail'], ['product', 'product']].find(function (p) { return pending.get(p[0]); });
+        if (pick) {
+            typeSel.value = pick[1];
+            sels[pick[1]].value = pending.get(pick[0]);
+            pending = new URLSearchParams();
+        }
+        render();
+        syncRow();
+    });
+    render();
+    syncRow();
+})();
+</script>
+</body>
+</html>

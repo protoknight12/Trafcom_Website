@@ -44,6 +44,7 @@ from flask_limiter.util import get_remote_address
 from flask_wtf.csrf import CSRFProtect, CSRFError
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from werkzeug.exceptions import NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 import ezdxf
 from bending.unfold import unfold_section, k_factor, bd_table
@@ -1938,6 +1939,86 @@ class StockMovement(db.Model):
 
     __table_args__ = (db.Index('ix_stock_movement_target', 'target_type', 'target_id', 'ts'),
                       db.Index('ix_stock_movement_doc', 'doc_kind', 'doc_id'))
+
+
+class MaterialScrap(db.Model):
+    """
+    "Протокол за брак": whole or partial units of material lots (ours, or one client's) and pieces of details /
+    products leave stock as scrap; usable pieces of a sheet go back as remnant lots (MaterialScrapPiece). `client_id`
+    NULL = our protocol (only our rows), else only that client's rows. No editing: delete = reverse. `number` is
+    sequential (_lock_numbering('scrap')), printed as doc_number.
+    """
+    id = db.Column(db.Integer, primary_key=True)
+    number = db.Column(db.Integer, unique=True, nullable=False)
+    scrap_date = db.Column(db.Date, nullable=True)
+    client_id = db.Column(db.Integer, db.ForeignKey('client.id'), nullable=True, index=True)
+    reason = db.Column(db.String(255), nullable=False)
+    notes = db.Column(db.String(255), nullable=True)
+    handed_by = db.Column(db.String(150), nullable=True)    # NULL = the default (_note_signatures())
+    received_by = db.Column(db.String(150), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+
+    client = db.relationship('Client')
+    created_by = db.relationship('User')
+    items = db.relationship('MaterialScrapItem', backref='scrap', cascade='all, delete-orphan', lazy=True)
+
+    @property
+    def doc_number(self):
+        """Printed number: '4' + the number in 7 digits (40000001)."""
+        return f'4{self.number:07d}'
+
+    @property
+    def total_value(self):
+        return sum(i.value for i in self.items)
+
+
+class MaterialScrapItem(db.Model):
+    """One line of a MaterialScrap: `quantity` of the target in its stock unit. unit_value = the plain delivery cost
+    of one unit, frozen: the lot's delivery cost (_lot_unit_cost(), 0 for a client lot) / the detail's total_price /
+    the product's sell price; reason overrides the protocol's."""
+    id = db.Column(db.Integer, primary_key=True)
+    scrap_id = db.Column(db.Integer, db.ForeignKey('material_scrap.id'), nullable=False, index=True)
+    target_type = db.Column(db.String(10), nullable=False)      # 'material' | 'detail' | 'product'
+    target_id = db.Column(db.Integer, nullable=False)
+    quantity = db.Column(db.Float, nullable=False)
+    description_snapshot = db.Column(db.String(255), nullable=False)
+    unit_value = db.Column(db.Float, nullable=True)
+    reason = db.Column(db.String(255), nullable=True)
+
+    pieces = db.relationship('MaterialScrapPiece', backref='item', cascade='all, delete-orphan', lazy=True)
+
+    @property
+    def target(self):
+        return db.session.get(DELIVERY_NOTE_TARGET_MODELS[self.target_type], self.target_id)
+
+    @property
+    def kept_area_m2(self):
+        return sum(p.width * p.height * p.count for p in self.pieces) / 1e6
+
+    @property
+    def kept_value(self):
+        """Value of the usable pieces that went back to stock: their share of the sheet's area."""
+        lot = self.target if self.target_type == 'material' and self.pieces else None
+        area = _material_sheet_area_m2(lot) if lot else None
+        return self.kept_area_m2 * (self.unit_value or 0) / area if area else 0.0
+
+    @property
+    def value(self):
+        return self.quantity * (self.unit_value or 0) - self.kept_value
+
+
+class MaterialScrapPiece(db.Model):
+    """A usable piece (`count` of width x height mm) kept from the scrapped sheets of a line; material_id = the
+    remnant lot it went into (_sheet_remnant_lot())."""
+    id = db.Column(db.Integer, primary_key=True)
+    item_id = db.Column(db.Integer, db.ForeignKey('material_scrap_item.id'), nullable=False, index=True)
+    width = db.Column(db.Float, nullable=False)
+    height = db.Column(db.Float, nullable=False)
+    count = db.Column(db.Integer, nullable=False, default=1)
+    material_id = db.Column(db.Integer, db.ForeignKey('material_price.id'), nullable=False, index=True)
+
+    material = db.relationship('MaterialPrice')
 
 # Request status slugs, same ASCII-slug-as-CSS-class convention as
 # STATUS_LABELS (Order.status) above.
@@ -13095,6 +13176,7 @@ def admin_delete_client(client_id):
         (DeliveryNote, DeliveryNote.client_id, 'приемания на съхранение'),
         (MaterialTransfer, MaterialTransfer.from_client_id, 'протоколи за прехвърляне на материал'),
         (MaterialTransfer, MaterialTransfer.to_client_id, 'протоколи за прехвърляне на материал'),
+        (MaterialScrap, MaterialScrap.client_id, 'протоколи за брак'),
     ) if model.query.filter(column == client.id).first()]
     used_in = list(dict.fromkeys(used_in))
     if used_in:
@@ -13460,7 +13542,7 @@ def _lock_or_404(model, row_id):
 # constants: they only have to differ from each other and from the detector's
 # 735100 (_detection_lock) - advisory locks share one key space per database.
 NUMBER_LOCK_KEYS = {'erp': 735201, 'offer': 735202, 'capa': 735203, 'audit': 735204, 'hall': 735205, 'order': 735206,
-                    'transfer': 735207}
+                    'transfer': 735207, 'scrap': 735208}
 
 
 def _lock_numbering(family):
@@ -15007,6 +15089,8 @@ def _note_signatures(note):
     if isinstance(note, MaterialTransfer):   # each side: the client's МОЛ, or the author when it is us
         handed, received = ((c.mol or '') if c else author for c in (note.from_client, note.to_client))
         return note.handed_by or handed, note.received_by or received
+    if isinstance(note, MaterialScrap):      # handed = the author, received = the client's МОЛ (ours: nobody)
+        return note.handed_by or author, note.received_by or ((note.client.mol or '') if note.client else '')
     party = getattr(note, 'client', None) or getattr(note, 'supplier', None)
     other = (getattr(party, 'mol', None) or '') if party else ''
     handed, received = (other, author) if isinstance(note, DeliveryNote) else (author, other)
@@ -15019,12 +15103,14 @@ app.jinja_env.globals['note_signatures'] = _note_signatures
 @app.route('/admin/delivery-notes/<int:note_id>/signatures', methods=['POST'])
 @app.route('/admin/client-delivery-notes/<int:note_id>/signatures', methods=['POST'], endpoint='client_note_signatures')
 @app.route('/admin/material-transfers/<int:note_id>/signatures', methods=['POST'], endpoint='transfer_signatures')
+@app.route('/admin/scrap/<int:note_id>/signatures', methods=['POST'], endpoint='scrap_signatures')
 @role_required('admin')
 def note_signatures(note_id):
     """Saves the Предал/Приел names of one note (print page form); a field left empty or equal to the default
     goes back to the default."""
     model, back = {'client_note_signatures': (ClientDeliveryNote, 'admin_client_delivery_note_print'),
-                   'transfer_signatures': (MaterialTransfer, 'admin_material_transfer_print')}.get(
+                   'transfer_signatures': (MaterialTransfer, 'admin_material_transfer_print'),
+                   'scrap_signatures': (MaterialScrap, 'admin_material_scrap_print')}.get(
         request.endpoint, (DeliveryNote, 'admin_delivery_note_print'))
     note = model.query.get_or_404(note_id)
     note.handed_by = note.received_by = None
@@ -15034,7 +15120,7 @@ def note_signatures(note_id):
     note.handed_by = handed if handed and handed != default_handed else None
     note.received_by = received if received and received != default_received else None
     db.session.commit()
-    number = note.doc_number if model is MaterialTransfer else note.number
+    number = note.doc_number if model in (MaterialTransfer, MaterialScrap) else note.number
     log_action(f'Предал/Приел на протокол №{number}: {handed or "-"} / {received or "-"}')
     flash('Имената за Предал/Приел са запазени.', 'success')
     return redirect(url_for(back, note_id=note.id))
@@ -15180,13 +15266,11 @@ def admin_material_transfer_print(note_id):
     return render_template('admin_material_transfer_print.html', note=transfer)
 
 
-@app.route('/admin/material-transfers/<int:note_id>/delete', methods=['POST'])
-@role_required('admin')
-@retry_on_db_busy
-def delete_material_transfer(note_id):
-    """Reverses a transfer (target lots down, source lots up) and deletes it. Refused when a target lot no longer
-    holds what it received (it was used or moved on) - ours as well as a client's."""
-    transfer = _lock_or_404(MaterialTransfer, note_id)
+def _reverse_transfer(transfer):
+    """Reverses a transfer inside the caller's transaction (no commit): locks its lots, moves the material back
+    (target lots down, source lots up, ledger rows of 'transfer' dropped) and deletes it. Returns an error (nothing
+    moved; the caller rolls back) when a target lot no longer holds what it received. Used by
+    delete_material_transfer() and migration/data_scrap_client_cleanup.py."""
     lots = {}
     for mid in sorted({i.source_material_id for i in transfer.items} | {i.target_material_id for i in transfer.items}):
         lots[mid] = _lock_or_404(MaterialPrice, mid)
@@ -15195,19 +15279,31 @@ def delete_material_transfer(note_id):
         received[item.target_material_id] = received.get(item.target_material_id, 0) + item.quantity
     for mid, quantity in received.items():
         if (lots[mid].stock_quantity or 0) < quantity - PRODUCTION_STOCK_TOLERANCE:
-            db.session.rollback()
-            flash(f'Отказано: от прехвърления материал "{lots[mid].display_name}" вече е използвано - наличност '
-                  f'{material_qty_text(lots[mid])}, прехвърлени {material_qty_text(lots[mid], quantity)}.', 'danger')
-            return redirect(url_for('admin_material_transfers'))
-    lines = []
+            return (f'Отказано: от прехвърления материал "{lots[mid].display_name}" вече е използвано - наличност '
+                    f'{material_qty_text(lots[mid])}, прехвърлени {material_qty_text(lots[mid], quantity)}.')
     set_stock_document('transfer', transfer)
     for item in transfer.items:
         _bump_stock(lots[item.target_material_id], -item.quantity)
         _bump_stock(lots[item.source_material_id], item.quantity)
-        lines.append(f'{item.description_snapshot} x {item.quantity:g}')
     _drop_stock_rows('transfer', transfer.id)
-    number = transfer.doc_number
     db.session.delete(transfer)
+    return None
+
+
+@app.route('/admin/material-transfers/<int:note_id>/delete', methods=['POST'])
+@role_required('admin')
+@retry_on_db_busy
+def delete_material_transfer(note_id):
+    """Reverses a transfer (target lots down, source lots up) and deletes it. Refused when a target lot no longer
+    holds what it received (it was used or moved on) - ours as well as a client's."""
+    transfer = _lock_or_404(MaterialTransfer, note_id)
+    lines = [f'{item.description_snapshot} x {item.quantity:g}' for item in transfer.items]
+    number = transfer.doc_number
+    error = _reverse_transfer(transfer)
+    if error:
+        db.session.rollback()
+        flash(error, 'danger')
+        return redirect(url_for('admin_material_transfers'))
     db.session.commit()
     log_action(f'Изтрит протокол за прехвърляне на материал №{number} (наличностите са върнати)',
                details='\n'.join(lines))
@@ -15218,11 +15314,54 @@ def delete_material_transfer(note_id):
 # ----------------- БРАК / КНИГА НА ДВИЖЕНИЯТА -----------------
 
 # StockMovement.doc_kind -> the document's model NAME (resolved with globals() like _CATALOG_MODELS, so a kind whose
-# model does not exist yet - 'scrap' before MaterialScrap - is shown without a document). None = no document.
+# model is missing is shown without a document). None = no document.
 STOCK_DOC_KINDS = {'delivery_note': 'DeliveryNote', 'client_note': 'ClientDeliveryNote',
                    'production_order': 'ProductionOrder', 'order': 'Order', 'transfer': 'MaterialTransfer',
                    'scrap': 'MaterialScrap', 'data': None, 'unknown': None}
 STOCK_TARGET_TYPES = {MaterialPrice: 'material', Detail: 'detail', Product: 'product'}
+
+
+def _lot_unit_cost(lot):
+    """Plain delivery cost of ONE stock unit of `lot` (a sheet / a bar / a piece) - no markup, no supplier quote;
+    0 for a client's lot. The value of a scrap protocol line."""
+    if lot.owner_client_id:
+        return 0.0
+    return (lot.cost_per_m2 or 0) * (_material_whole_unit_qty(lot) or 1.0)
+
+
+def _parse_sheet_pieces(lot, pieces, label):
+    """Validates the usable pieces kept from ONE sheet of `lot` (the production report's remnant dialog and the scrap
+    protocol): `pieces` = [{width, height, count}] (count optional = 1). Returns (error | None, [(width, height,
+    count)]); every message starts with `label` ("Лист 2", "Ред 1"). Each side >= 10 mm, count a whole 1..50, a piece
+    fits the sheet either way round, at most 50 pieces, their area not above the sheet's."""
+    if not isinstance(pieces, list) or not pieces or not all(isinstance(p, dict) for p in pieces):
+        return f'{label}: въведете поне едно използваемо парче или изберете "Брак".', []
+    sheet_size = sorted((lot.sheet_width_mm, lot.sheet_length_mm))
+    area, total, parsed = 0.0, 0, []
+    for p in pieces:
+        try:
+            width, height = float(p.get('width')), float(p.get('height'))
+            count = p.get('count', 1)
+            count = int(count) if float(count) == int(count) else 0
+        except (TypeError, ValueError, OverflowError):
+            width = height = count = 0
+        if not (10 <= width < float('inf') and 10 <= height < float('inf')):
+            return f'{label}: ширината и височината на парчето трябва да са поне 10 mm.', []
+        if not 1 <= count <= 50:
+            return f'{label}: броят парчета {width:g}x{height:g} трябва да е цяло число от 1 до 50.', []
+        small, big = sorted((width, height))
+        if small > sheet_size[0] or big > sheet_size[1]:
+            return (f'{label}: парчето {width:g}x{height:g} mm е по-голямо от листа '
+                    f'({lot.sheet_width_mm:g}x{lot.sheet_length_mm:g} mm).'), []
+        area += width * height * count
+        total += count
+        parsed.append((width, height, count))
+    if total > 50:
+        return f'{label}: най-много 50 парчета на лист.', []
+    if area > sheet_size[0] * sheet_size[1] * (1 + 1e-9):
+        return (f'{label}: парчетата са общо {area / 1e6:g} m² - повече от листа '
+                f'({sheet_size[0] * sheet_size[1] / 1e6:g} m²).'), []
+    return None, parsed
 
 
 def set_stock_document(kind, doc=None, note=None):
@@ -15255,6 +15394,214 @@ def _ledger_sum(target_type, target_id):
     """Sum of a target's ledger rows - equals its stock_quantity once every movement is in the ledger."""
     return float(db.session.query(db.func.coalesce(db.func.sum(StockMovement.quantity), 0))
                  .filter_by(target_type=target_type, target_id=target_id).scalar())
+
+
+def _record_scrap(scrap_date, reason, notes, items, user_id):
+    """Records a "Протокол за брак" inside the caller's transaction (no commit). `items` = [{'type': 'material' |
+    'detail' | 'product', 'id', 'quantity' (stock unit), 'reason' (optional, overrides the protocol's), 'pieces':
+    [{width, height, count}]}]. Pieces are usable parts kept from a sheet lot (price unit m2 with a sheet size,
+    whole quantity): the list is PER SHEET - with quantity k every piece row is kept k times (count x k pieces go
+    into the "<name> - остатък" lot from _sheet_remnant_lot(), and into MaterialScrapPiece.count), and the pieces
+    of one sheet may not cover more than the sheet. The owner comes from the first row; every row must be that
+    owner's (ours = owner NULL). Rows of one target add up and the sum may not exceed its stock (ours too).
+    Returns (scrap, None), or (None, error) after db.session.rollback() - nothing moved."""
+    def refuse(message):
+        db.session.rollback()
+        return None, message
+
+    reason = (reason or '').strip()[:255]
+    if not reason:
+        return refuse('Въведете причина за брака.')
+    if not isinstance(items, list) or not items:
+        return refuse('Добавете поне един ред.')
+    rows = []
+    for n, row in enumerate(items, 1):
+        model = DELIVERY_NOTE_TARGET_MODELS.get(row.get('type')) if isinstance(row, dict) else None
+        try:
+            target_id, quantity = int(row.get('id')), float(row.get('quantity'))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            model = None
+        if model is None:
+            return refuse(f'Ред {n}: невалиден ред.')
+        if not 0 < quantity < float('inf'):
+            return refuse(f'Ред {n}: количеството трябва да е положително число.')
+        pieces = row.get('pieces') or []
+        if pieces and model is not MaterialPrice:
+            return refuse(f'Ред {n}: използваеми парчета се въвеждат само за лист с размер.')
+        if (model is not MaterialPrice or pieces) and quantity != int(quantity):
+            return refuse(f'Ред {n}: количеството трябва да е цяло число.')
+        rows.append((n, model, target_id, quantity, pieces, str(row.get('reason') or '').strip()[:255] or None))
+
+    if any(r[4] for r in rows):
+        _lock_numbering('erp')       # a kept piece may become a new remnant lot with an ERP №
+    _lock_numbering('scrap')
+    targets = {}
+    try:
+        for model in (MaterialPrice, Detail, Product):
+            for target_id in sorted({r[2] for r in rows if r[1] is model}):
+                targets[model, target_id] = _lock_or_404(model, target_id)
+    except NotFound:
+        return refuse('Някой от редовете вече не съществува.')
+
+    def name(target):
+        return target.display_name if isinstance(target, MaterialPrice) else target.name
+
+    owner_id = targets[rows[0][1], rows[0][2]].owner_client_id
+    owner = db.session.get(Client, owner_id) if owner_id else None
+    wanted = {}
+    for n, model, target_id, quantity, pieces, _ in rows:
+        target = targets[model, target_id]
+        if target.owner_client_id != owner_id:
+            return refuse(f'"{name(target)}" не е на {_owner_label(owner)}.')
+        wanted[model, target_id] = wanted.get((model, target_id), 0) + quantity
+    for key, quantity in wanted.items():
+        target = targets[key]
+        if quantity > (target.stock_quantity or 0) + PRODUCTION_STOCK_TOLERANCE:
+            if isinstance(target, MaterialPrice):
+                have, scrapped = material_qty_text(target), material_qty_text(target, quantity)
+            else:
+                have, scrapped = f'{target.stock_quantity or 0:g} бр.', f'{quantity:g} бр.'
+            return refuse(f'Отказано: от "{name(target)}" има само {have}, а се бракуват {scrapped}.')
+    parsed = {}
+    for n, model, target_id, quantity, pieces, _ in rows:
+        if not pieces:
+            continue
+        lot = targets[model, target_id]
+        if material_price_unit(lot.type) != 'm2' or not _material_sheet_area_m2(lot):
+            return refuse(f'Ред {n}: използваеми парчета се въвеждат само за лист с размер.')
+        error, parsed[n] = _parse_sheet_pieces(lot, pieces, f'Ред {n}')
+        if error:
+            return refuse(error)
+
+    number = (db.session.query(db.func.max(MaterialScrap.number)).scalar() or 0) + 1
+    scrap = MaterialScrap(number=number, scrap_date=scrap_date, client_id=owner_id, reason=reason,
+                          notes=(notes or '').strip()[:255] or None, created_by_id=user_id)
+    db.session.add(scrap)
+    db.session.flush()
+    # stock_document, not set_stock_document: the entry must not outlive this call (the data step calls it outside
+    # a request, and a refusal below must not leave a rolled-back scrap tagging later movements)
+    with stock_document('scrap', scrap):
+        for n, model, target_id, quantity, pieces, row_reason in rows:
+            target = targets[model, target_id]
+            _bump_stock(target, -quantity)
+            if model is MaterialPrice:
+                unit_value, snapshot = _lot_unit_cost(target), format_material_option(target)
+            elif model is Detail:
+                unit_value, snapshot = target.total_price, target.name
+            else:
+                unit_value, snapshot = calculate_product_pricing(target)['sell_price'], target.name
+            item = MaterialScrapItem(target_type=STOCK_TARGET_TYPES[model], target_id=target_id, quantity=quantity,
+                                     description_snapshot=snapshot[:255], unit_value=unit_value, reason=row_reason)
+            scrap.items.append(item)
+            for width, height, count in parsed.get(n, []):
+                remnant = _sheet_remnant_lot(target, width, height)
+                if remnant is None:
+                    return refuse(f'Ред {n}: не може да се създаде партида за парчето {width:g}x{height:g} mm.')
+                kept = int(count * quantity)
+                _bump_stock(remnant, kept)
+                item.pieces.append(MaterialScrapPiece(width=width, height=height, count=kept, material_id=remnant.id))
+    return scrap, None
+
+
+@app.route('/admin/scrap')
+@role_required('admin')
+def admin_material_scraps():
+    """Протоколи за брак: the list + the "+ Нов протокол" dialog - lots / details / products with stock."""
+    scraps = (MaterialScrap.query.order_by(MaterialScrap.number.desc())
+              .options(db.joinedload(MaterialScrap.client), db.joinedload(MaterialScrap.created_by),
+                       db.selectinload(MaterialScrap.items).selectinload(MaterialScrapItem.pieces))
+              .all())
+    materials = (MaterialPrice.query.filter(MaterialPrice.stock_quantity > PRODUCTION_STOCK_TOLERANCE)
+                 .options(db.joinedload(MaterialPrice.owner_client))
+                 .order_by(MaterialPrice.type, MaterialPrice.display_name).all())
+    details = (Detail.query.filter(Detail.stock_quantity > PRODUCTION_STOCK_TOLERANCE)
+               .options(db.joinedload(Detail.owner_client)).order_by(Detail.name).all())
+    products = (Product.query.filter(Product.stock_quantity > PRODUCTION_STOCK_TOLERANCE)
+                .options(db.joinedload(Product.owner_client)).order_by(Product.name).all())
+    clients = Client.query.order_by(Client.name).all()
+    return render_template('admin_material_scraps.html', scraps=scraps, materials=materials, details=details,
+                           products=products, clients=clients, active_page='storage')
+
+
+@app.route('/admin/scrap/create', methods=['POST'])
+@role_required('admin')
+@retry_on_db_busy
+def create_material_scrap():
+    """Records a scrap protocol (_record_scrap()). Form: scrap_date (blank = today), reason, notes, items_json."""
+    back = redirect(url_for('admin_material_scraps'))
+    try:
+        scrap_date = datetime.strptime(request.form.get('scrap_date', '').strip(), '%Y-%m-%d').date()
+    except ValueError:
+        scrap_date = datetime.now(APP_TZ).date()
+    scrap, error = _record_scrap(scrap_date, request.form.get('reason'), request.form.get('notes'),
+                                 _delivery_note_form_items(), current_user.id)
+    if error:
+        flash(error, 'danger')
+        return back
+    lines = [f'{i.description_snapshot} x {i.quantity:g}'
+             + (f' (парчета: {", ".join(f"{p.width:g}x{p.height:g} x{p.count}" for p in i.pieces)})' if i.pieces else '')
+             for i in scrap.items]
+    value = scrap.total_value
+    number = scrap.doc_number
+    db.session.commit()
+    priced = '' if scrap.client else f', стойност {value:.2f} €'
+    log_action(f'Протокол за брак №{number}: {_owner_label(scrap.client)}, {len(lines)} реда{priced}',
+               details='\n'.join(lines))
+    flash(f'Протокол за брак №{number} е записан.', 'success')
+    return redirect(url_for('admin_material_scrap_print', note_id=scrap.id))
+
+
+@app.route('/admin/scrap/<int:note_id>')
+@role_required('admin')
+def admin_material_scrap_print(note_id):
+    """Print page of a scrap protocol (shared print framework). Value columns only on our protocol."""
+    scrap = MaterialScrap.query.get_or_404(note_id)
+    return render_template('admin_material_scrap_print.html', note=scrap, priced=not scrap.client)
+
+
+@app.route('/admin/scrap/<int:note_id>/delete', methods=['POST'])
+@role_required('admin')
+@retry_on_db_busy
+def delete_material_scrap(note_id):
+    """Reverses a scrap protocol (scrapped stock back, kept pieces out of their remnant lots) and deletes it.
+    Refused when a remnant lot no longer holds / was used since (_remnant_lot_used()), or a client's row would go
+    negative. An emptied remnant lot stays at 0."""
+    back = redirect(url_for('admin_material_scraps'))
+    scrap = _lock_or_404(MaterialScrap, note_id)
+    kept = {}                    # remnant lot id -> pieces this protocol put there
+    for item in scrap.items:
+        for piece in item.pieces:
+            kept[piece.material_id] = kept.get(piece.material_id, 0) + piece.count
+    ids = {'material': set(kept), 'detail': set(), 'product': set()}
+    for item in scrap.items:
+        ids[item.target_type].add(item.target_id)
+    targets = {}
+    for model, kind in ((MaterialPrice, 'material'), (Detail, 'detail'), (Product, 'product')):
+        for target_id in sorted(ids[kind]):
+            targets[kind, target_id] = _lock_or_404(model, target_id)
+    for lot_id, count in kept.items():
+        if _remnant_lot_used(targets['material', lot_id], count):
+            db.session.rollback()
+            flash(f'Отказано: остатъкът "{targets["material", lot_id].display_name}" вече е използван или '
+                  f'преместен - протоколът не може да бъде изтрит.', 'danger')
+            return back
+    number = scrap.doc_number
+    lines = []
+    with stock_document('scrap', scrap):
+        for item in scrap.items:
+            _bump_stock(targets[item.target_type, item.target_id], item.quantity)
+            lines.append(f'{item.description_snapshot} x {item.quantity:g}')
+        for lot_id, count in kept.items():
+            _bump_stock(targets['material', lot_id], -count)
+    refusal = _negative_client_lots_refusal(set(targets), 'admin_material_scraps')
+    if refusal:
+        return refusal
+    _drop_stock_rows('scrap', scrap.id)
+    db.session.delete(scrap)
+    db.session.commit()
+    log_action(f'Изтрит протокол за брак №{number} (наличностите са върнати)', details='\n'.join(lines))
+    flash(f'Протокол за брак №{number} е изтрит, наличностите са върнати.', 'success')
+    return back
 
 
 # (doc_kind, target is a material lot, 'in'|'out') -> the history's badge text. 'client_receipt' = a delivery note
@@ -15378,7 +15725,7 @@ def _describe_movements(rows, balances=None):
                 url = url_for('admin_material_transfer_print', note_id=doc.id) if is_admin else None
             elif r.doc_kind == 'scrap':
                 note_number = getattr(doc, 'doc_number', None)
-                if is_admin and 'admin_material_scrap_print' in app.view_functions:
+                if is_admin:
                     url = url_for('admin_material_scrap_print', note_id=doc.id)
             if r.doc_kind == 'client_note' and direction == 'out':
                 label = CLIENT_NOTE_KINDS.get(doc.kind, CLIENT_NOTE_KINDS['issue'])
@@ -15534,7 +15881,7 @@ def admin_stock_movements():
     return render_template('admin_stock_movements.html', listing=listing, targets=targets, filters=filters,
                            capped=capped, limit=STOCK_MOVEMENTS_PAGE_LIMIT, doc_kinds={k: STOCK_DOC_KIND_LABELS.get(k, k) for k in STOCK_DOC_KINDS},
                            target_labels=STOCK_TARGET_LABELS, target_name=_stock_target_name,
-                           export_args=request.args, active_page='storage')
+                           export_args={k: v for k, v in filters.items() if v}, active_page='storage')
 
 
 @app.route('/admin/stock-movements/export')
@@ -18621,6 +18968,11 @@ def admin_delete_detail(detail_id):
         flash(f'Детайлът "{detail.name}" се използва в поне една {", ".join(dict.fromkeys(used_in))} '
               f'и не може да бъде изтрит.', 'danger')
         return redirect(url_for('admin_details'))
+    scrap_item = MaterialScrapItem.query.filter_by(target_type='detail', target_id=detail.id).first()
+    if scrap_item:
+        flash(f'Детайлът "{detail.name}" е в протокол за брак №{scrap_item.scrap.doc_number} и не може да бъде изтрит.',
+              'danger')
+        return redirect(url_for('admin_details'))
 
     dxf_paths = [os.path.join(app.config['DETAIL_DXF_FOLDER'], f.filename) for f in detail.dxf_files]
     name = detail.name
@@ -18829,6 +19181,11 @@ def admin_product_delete(product_id):
                if model.query.filter_by(product_id=product.id).first()]
     if used_in:
         flash(f'Продуктът "{name}" се използва в поне една {", ".join(used_in)} и не може да бъде изтрит.', 'danger')
+        return redirect(url_for('admin_products'))
+    scrap_item = MaterialScrapItem.query.filter_by(target_type='product', target_id=product.id).first()
+    if scrap_item:
+        flash(f'Продуктът "{name}" е в протокол за брак №{scrap_item.scrap.doc_number} и не може да бъде изтрит.',
+              'danger')
         return redirect(url_for('admin_products'))
 
     image_paths = [os.path.join(app.config['PRODUCT_IMAGES_FOLDER'], img.filename) for img in product.images]
@@ -19618,7 +19975,6 @@ def admin_order_remnants():
     if len(sheets) != group['sheets']:
         return refuse(f'Брак + върнати трябва да са точно {group["sheets"]} листа.' if cut_sheet_id
                       else f'Очакват се {group["sheets"]} листа.')
-    sheet_size = sorted((lot.sheet_width_mm, lot.sheet_length_mm))
     returned = []
     scrap = 0       # sheets with nothing usable left
     # {outline: true} on a returned sheet of a cut row with an FSCUT nest (owner's request 2026-11-23): its one
@@ -19638,34 +19994,13 @@ def admin_order_remnants():
         # Several usable pieces of one sheet (owner's decision 2026-11-21): pieces = [{width, height, count}],
         # the rest of the sheet is scrap. The old one-piece form {width, height} still works.
         pieces = s.get('pieces') if 'pieces' in s else [{'width': s.get('width'), 'height': s.get('height')}]
-        if not isinstance(pieces, list) or not pieces or not all(isinstance(p, dict) for p in pieces):
-            return refuse(f'Лист {number}: въведете поне едно използваемо парче или изберете "Брак".')
-        area, sheet_pieces = 0.0, 0     # pieces >= 10 mm a side, <= 50 per sheet (owner's decision 2026-11-21)
-        for p in pieces:
-            try:
-                width, height = float(p.get('width')), float(p.get('height'))
-                count = p.get('count', 1)
-                count = int(count) if float(count) == int(count) else 0
-            except (TypeError, ValueError, OverflowError):
-                width = height = count = 0
-            if not (10 <= width < float('inf') and 10 <= height < float('inf')):
-                return refuse(f'Лист {number}: ширината и височината на парчето трябва да са поне 10 mm.')
-            if not 1 <= count <= 50:
-                return refuse(f'Лист {number}: броят парчета {width:g}x{height:g} трябва да е цяло число от 1 до 50.')
-            small, big = sorted((width, height))
-            if small > sheet_size[0] or big > sheet_size[1]:
-                return refuse(f'Лист {number}: парчето {width:g}x{height:g} mm е по-голямо от листа '
-                              f'({lot.sheet_width_mm:g}x{lot.sheet_length_mm:g} mm).')
-            area += width * height * count
-            returned += [(width, height, bool(s.get('outline')))] * count
-            sheet_pieces += count
-        if sheet_pieces > 50:
-            return refuse(f'Лист {number}: най-много 50 парчета на лист.')
-        if s.get('outline') and sheet_pieces != 1:
+        error, parsed = _parse_sheet_pieces(lot, pieces, f'Лист {number}')   # >= 10 mm, <= 50 per sheet, fits
+        if error:
+            return refuse(error)
+        if s.get('outline') and sum(count for _w, _h, count in parsed) != 1:
             return refuse(f'Лист {number}: остатъкът с контура от разкроя е едно парче.')
-        if area > sheet_size[0] * sheet_size[1] * (1 + 1e-9):
-            return refuse(f'Лист {number}: парчетата са общо {area / 1e6:g} m² - повече от листа '
-                          f'({sheet_size[0] * sheet_size[1] / 1e6:g} m²).')
+        for width, height, count in parsed:
+            returned += [(width, height, bool(s.get('outline')))] * count
 
     extra = group['extra']      # up to whole sheets, capped by what the lot still has (_pending_remnants())
     if extra > PRODUCTION_STOCK_TOLERANCE:
@@ -23274,6 +23609,9 @@ def admin_delete_material(key):
     if MaterialTransferItem.query.filter(db.or_(MaterialTransferItem.source_material_id == material.id,
                                                 MaterialTransferItem.target_material_id == material.id)).first():
         used_in.append('протокол за прехвърляне')
+    if (MaterialScrapItem.query.filter_by(target_type='material', target_id=material.id).first()
+            or MaterialScrapPiece.query.filter_by(material_id=material.id).first()):
+        used_in.append('протокол за брак')
     if (OrderItem.query.filter_by(consumed_material_id=material.id).first()
             or OrderItemComponent.query.filter_by(consumed_material_id=material.id).first()):
         used_in.append('поръчка (изразходван материал)')
