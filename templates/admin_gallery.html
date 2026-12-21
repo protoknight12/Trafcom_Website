@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>Галерия - Trafcom DXF</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+{% include 'partials/navbar.html' %}
+
+<main class="admin-container">
+
+    <section class="admin-card" data-dialog-section="+ Качи снимки">
+        <h3>Качи снимки</h3>
+        <p class="section-subtitle">Новите снимки са скрити, докато не натиснете „Покажи“. Всички файлове в едно качване - общо до 16 MB.</p>
+        <form action="{{ url_for('admin_gallery_upload') }}" method="POST" enctype="multipart/form-data" class="admin-form" data-once>
+            {% include 'partials/csrf_field.html' %}
+            <div class="form-group">
+                <label for="gallery_photos">Снимки (JPG, PNG, WEBP, GIF)</label>
+                <input type="file" id="gallery_photos" name="photos" accept=".jpg,.jpeg,.png,.webp,.gif" multiple required>
+            </div>
+            <button type="submit" class="btn-submit">Качи</button>
+        </form>
+    </section>
+
+    <section class="admin-card">
+        <h3>Снимки в галерията</h3>
+        <p class="section-subtitle"><a href="{{ url_for('gallery') }}" style="color: var(--accent-secondary);">Виж публичната галерия</a></p>
+        {% if photos %}
+        <div class="table-responsive">
+            <table class="data-table">
+                <thead><tr><th>Снимка</th><th>Заглавие</th><th>Описание</th><th>Ред</th><th>Статус</th><th>Действия</th></tr></thead>
+                <tbody>
+                {% for p in photos %}
+                    <tr>
+                        <td><a href="{{ url_for('gallery_photo', id=p.id, thumb=False) }}" target="_blank" rel="noopener">
+                            <img src="{{ url_for('gallery_photo', id=p.id, thumb=True) }}" alt="{{ p.title or 'Снимка' }}" loading="lazy" style="width: 90px; height: 90px; object-fit: contain;"></a></td>
+                        <td>{{ p.title or '-' }}</td>
+                        <td>{{ p.description or '-' }}</td>
+                        <td>{{ p.sort_order }}</td>
+                        <td>{{ 'Показана' if p.is_public else 'Скрита' }}</td>
+                        <td>
+                            <form action="{{ url_for('admin_gallery_visibility', id=p.id) }}" method="POST" style="display: inline;">
+                                {% include 'partials/csrf_field.html' %}
+                                <input type="hidden" name="is_public" value="{{ '0' if p.is_public else '1' }}">
+                                <button type="submit" class="btn-secondary">{{ 'Скрий' if p.is_public else 'Покажи' }}</button>
+                            </form>
+                            <button type="button" class="btn-secondary" data-dialog="galleryEditDialog" data-title="Редактиране на снимка"
+                                    data-action="{{ url_for('admin_gallery_edit', id=p.id) }}"
+                                    data-values='{{ {"title": p.title or "", "description": p.description or "", "sort_order": p.sort_order}|tojson|forceescape }}'>Редактирай</button>
+                            <form action="{{ url_for('admin_gallery_delete', id=p.id) }}" method="POST" style="display: inline;" data-confirm="Изтриване на снимката &quot;{{ p.title or p.id }}&quot;?">
+                                {% include 'partials/csrf_field.html' %}
+                                <button type="submit" class="btn-secondary">Изтрий</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p>Все още няма качени снимки.</p>
+        {% endif %}
+    </section>
+
+    <dialog id="galleryEditDialog" class="form-dialog">
+        <h3 data-dialog-title>Редактиране на снимка</h3>
+        <form method="POST" class="admin-form">
+            {% include 'partials/csrf_field.html' %}
+            <div class="form-group">
+                <label for="gallery_title">Заглавие</label>
+                <input type="text" id="gallery_title" name="title" maxlength="120">
+            </div>
+            <div class="form-group">
+                <label for="gallery_description">Описание</label>
+                <textarea id="gallery_description" name="description" rows="3" maxlength="500"></textarea>
+            </div>
+            <div class="form-group">
+                <label for="gallery_sort">Ред (по-малкото число е първо)</label>
+                <input type="number" id="gallery_sort" name="sort_order" step="1" value="0">
+            </div>
+            <button type="submit" class="btn-submit">Запази</button>
+        </form>
+    </dialog>
+
+</main>
+</body>
+</html>

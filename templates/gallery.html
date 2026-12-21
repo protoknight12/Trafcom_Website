@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="{{ get_locale() }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>{{ _('Галерия') }} - Trafcom</title>
+    <meta name="description" content="{{ _('Снимки на готови детайли, изработени от Трафком ООД.') }}">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://trafcombg.com/gallery">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+        .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
+        .gallery-item { padding: 0; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); background: var(--bg-surface);
+            color: var(--text-main); cursor: pointer; overflow: hidden; font: inherit; text-align: left;
+            display: flex; flex-direction: column; }
+        .gallery-item:hover, .gallery-item:focus-visible { border-color: var(--accent-secondary); }
+        .gallery-item img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
+        .gallery-item span { display: block; padding: 8px 12px; }
+        .form-dialog.gallery-dialog { width: fit-content; max-width: min(1200px, calc(100vw - 32px)); }
+        .gallery-dialog img { display: block; max-width: 100%; max-height: calc(100vh - 210px); margin: 1.5rem auto 0; }
+        .gallery-dialog p { margin: 8px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+    </style>
+</head>
+<body class="public-page">
+{% include 'partials/navbar.html' %}
+
+<main class="dmg-container">
+    <section class="dmg-showcase-section">
+        <div class="section-header-dmg">
+            <div>
+                <h1 class="dmg-section-title">{{ _('Галерия') }}</h1>
+                <p class="section-subtitle">{{ _('Снимки на готови детайли, изработени от Трафком ООД.') }}</p>
+            </div>
+            <span class="dmg-line-decorative"></span>
+        </div>
+
+        {% if photos %}
+        <div class="gallery-grid">
+            {% for p in photos %}
+            {% set label = p.title or _('Снимка на готов детайл') %}
+            <button type="button" class="gallery-item" data-full="{{ url_for('gallery_photo', id=p.id, thumb=False) }}"
+                    data-title="{{ p.title or '' }}" data-description="{{ p.description or '' }}" data-alt="{{ label }}">
+                <img src="{{ url_for('gallery_photo', id=p.id, thumb=True) }}" alt="{{ label }}" loading="lazy">
+                {% if p.title %}<span>{{ p.title }}</span>{% endif %}
+            </button>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p>{{ _('Все още няма публикувани снимки. Заповядайте отново скоро.') }}</p>
+        {% endif %}
+    </section>
+
+    <dialog class="form-dialog gallery-dialog" id="galleryDialog">
+        <button type="button" class="dialog-close" data-dialog-close aria-label="{{ _('Затвори') }}">&times;</button>
+        <img id="galleryImage" src="" alt="">
+        <h3 id="galleryTitle"></h3>
+        <p id="galleryDescription"></p>
+    </dialog>
+</main>
+
+{% include 'partials/footer.html' %}
+{% include 'partials/sticky_cta.html' %}
+
+<script>
+    document.querySelectorAll('.gallery-item').forEach(function (item) {
+        item.addEventListener('click', function () {
+            var img = document.getElementById('galleryImage');
+            img.src = item.dataset.full;
+            img.alt = item.dataset.alt;
+            document.getElementById('galleryTitle').textContent = item.dataset.title;
+            document.getElementById('galleryDescription').textContent = item.dataset.description;
+            document.getElementById('galleryDialog').showModal();
+        });
+    });
+</script>
+</body>
+</html>

@@ -68,6 +68,7 @@ import qrcode.image.svg
 import anthropic
 import paho.mqtt.client as mqtt_client
 from pymodbus.client import ModbusTcpClient
+from PIL import Image, ImageOps
 from flask_babel import Babel, gettext
 import librouteros
 import serial as pyserial
@@ -279,6 +280,9 @@ os.makedirs(app.config['CALIBRATION_CERT_FOLDER'], exist_ok=True)
 # Training certificates (ISO 9001 §7.2) - see TrainingRecord.
 app.config['TRAINING_CERT_FOLDER'] = os.path.join(os.getcwd(), 'training_certificates')
 os.makedirs(app.config['TRAINING_CERT_FOLDER'], exist_ok=True)
+# Gallery photos (GalleryPhoto) - private on purpose, so a hidden photo has no direct URL: only gallery_photo() reads from it.
+app.config['GALLERY_FOLDER'] = os.path.join(os.getcwd(), 'gallery_files')
+os.makedirs(app.config['GALLERY_FOLDER'], exist_ok=True)
 
 
 # ----------------- МОДЕЛИ В БАЗАТА ДАННИ -----------------
@@ -4281,6 +4285,22 @@ CONTROLLED_DOCUMENT_STATUSES = {
 }
 
 
+class GalleryPhoto(db.Model):
+    """A photo of a finished part for the public /gallery. Hidden (is_public False) until an admin shows it.
+    New table from db.create_all()."""
+    id = db.Column(db.Integer, primary_key=True)
+    filename = db.Column(db.String(40), nullable=False)  # <uuid hex>.jpg in GALLERY_FOLDER
+    title = db.Column(db.String(120), nullable=True)
+    description = db.Column(db.String(500), nullable=True)
+    is_public = db.Column(db.Boolean, default=False, nullable=False)
+    sort_order = db.Column(db.Integer, default=0, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    @property
+    def thumb_filename(self):
+        return self.filename[:-4] + '_thumb.jpg'
+
+
 class ControlledDocument(db.Model):
     """
     ISO 9001 §7.5 "documented information" - a controlled quality-system
@@ -7532,7 +7552,7 @@ def robots_txt():
 def sitemap_xml():
     # Only the public marketing pages are worth listing - everything else
     # requires login, so a crawler can't do anything with those URLs anyway.
-    pages = ['/', '/services', '/about', '/contact']
+    pages = ['/', '/services', '/gallery', '/about', '/contact']
     root = request.url_root.rstrip('/')
     urls = ''.join(f'<url><loc>{root}{p}</loc></url>' for p in pages)
     xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>'
@@ -7601,6 +7621,118 @@ def about():
 @app.route('/contact')
 def contact():
     return render_template('contact.html', active_page='contact')
+
+
+# ----------------- ГАЛЕРИЯ -----------------
+def _gallery_photos(**filters):
+    return GalleryPhoto.query.filter_by(**filters).order_by(GalleryPhoto.sort_order, GalleryPhoto.id.desc()).all()
+
+
+def _save_gallery_photo(upload):
+    """Stores <hex>.jpg (max side 1600) and <hex>_thumb.jpg (max side 500) and returns the first name; None if the upload
+    is not a readable image. The JPEG is written from a fresh canvas, so no EXIF (GPS!) or other metadata survives."""
+    ext = upload.filename.rsplit('.', 1)[-1].lower()
+    if ext not in IMAGE_EXTENSIONS:
+        return None
+    try:
+        # formats= keeps a renamed EPS etc. away from Pillow's other decoders
+        with Image.open(upload.stream, formats=('JPEG', 'PNG', 'WEBP', 'GIF')) as source:
+            if source.width * source.height > Image.MAX_IMAGE_PIXELS:  # Pillow itself only refuses above twice this
+                return None
+            icc = source.info.get('icc_profile') if source.mode in ('RGB', 'RGBA') else None  # phone photos are Display P3
+            source.draft('RGB', (1600, 1600))  # JPEG: decode near the target size, not all 50 MP
+            rgba = ImageOps.exif_transpose(source).convert('RGBA')
+        image = Image.new('RGB', rgba.size, 'white')
+        image.paste(rgba, mask=rgba)
+    except Exception as e:  # Pillow raises many types on a broken file
+        app.logger.warning('gallery upload %r refused: %s', upload.filename, e)
+        return None
+    name = uuid.uuid4().hex
+    for filename, side in ((f'{name}.jpg', 1600), (f'{name}_thumb.jpg', 500)):
+        image.thumbnail((side, side))
+        image.save(os.path.join(app.config['GALLERY_FOLDER'], filename), 'JPEG', quality=85, icc_profile=icc)
+    return f'{name}.jpg'
+
+
+@app.route('/gallery')
+def gallery():
+    return render_template('gallery.html', active_page='gallery', photos=_gallery_photos(is_public=True))
+
+
+@app.route('/gallery/photo/<int:id>', defaults={'thumb': False})
+@app.route('/gallery/photo/<int:id>/thumb', defaults={'thumb': True})
+@limiter.exempt
+def gallery_photo(id, thumb):
+    photo = db.session.get(GalleryPhoto, id)
+    if photo is None or not (photo.is_public or (current_user.is_authenticated and current_user.is_admin)):
+        abort(404)
+    response = send_from_directory(app.config['GALLERY_FOLDER'], photo.thumb_filename if thumb else photo.filename,
+                                   mimetype='image/jpeg')
+    if not photo.is_public:
+        response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/admin/gallery')
+@role_required('admin')
+def admin_gallery():
+    return render_template('admin_gallery.html', active_page='admin_gallery', photos=_gallery_photos())
+
+
+@app.route('/admin/gallery/upload', methods=['POST'])
+@role_required('admin')
+def admin_gallery_upload():
+    added = 0
+    for upload in request.files.getlist('photos'):
+        if not upload.filename:
+            continue
+        filename = _save_gallery_photo(upload)
+        if filename:
+            db.session.add(GalleryPhoto(filename=filename))
+            added += 1
+        else:
+            flash(f'"{upload.filename}" не е четимо изображение или е твърде голямо - пропуснат.', 'danger')
+    db.session.commit()
+    if added:
+        flash(f'Качени снимки: {added}. Те са скрити, докато не натиснете "Покажи".', 'success')
+        log_action(f'Качени снимки в галерията: {added}')
+    return redirect(url_for('admin_gallery'))
+
+
+@app.route('/admin/gallery/<int:id>/edit', methods=['POST'])
+@role_required('admin')
+def admin_gallery_edit(id):
+    photo = GalleryPhoto.query.get_or_404(id)
+    photo.title = request.form.get('title', '').strip()[:120] or None
+    photo.description = request.form.get('description', '').strip()[:500] or None
+    photo.sort_order = max(-10**6, min(10**6, request.form.get('sort_order', 0, type=int)))
+    db.session.commit()
+    flash('Снимката е запазена.', 'success')
+    log_action(f'Редактирана снимка в галерията #{id} "{photo.title or ""}"')
+    return redirect(url_for('admin_gallery'))
+
+
+@app.route('/admin/gallery/<int:id>/visibility', methods=['POST'])
+@role_required('admin')
+def admin_gallery_visibility(id):
+    photo = GalleryPhoto.query.get_or_404(id)
+    photo.is_public = request.form.get('is_public') == '1'
+    db.session.commit()
+    log_action(f'{"Показана" if photo.is_public else "Скрита"} снимка в галерията #{id} "{photo.title or ""}"')
+    return redirect(url_for('admin_gallery'))
+
+
+@app.route('/admin/gallery/<int:id>/delete', methods=['POST'])
+@role_required('admin')
+def admin_gallery_delete(id):
+    photo = GalleryPhoto.query.get_or_404(id)
+    paths = [os.path.join(app.config['GALLERY_FOLDER'], f) for f in (photo.filename, photo.thumb_filename)]
+    log_action(f'Изтрита снимка от галерията #{id} "{photo.title or ""}"')
+    db.session.delete(photo)
+    db.session.commit()
+    _remove_files(paths)
+    flash('Снимката е изтрита.', 'success')
+    return redirect(url_for('admin_gallery'))
 
 
 @app.route('/generator')

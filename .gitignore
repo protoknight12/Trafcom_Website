@@ -6,6 +6,7 @@ uploads/
 static/uploads/products/*
 static/uploads/company/
 detail_dxf_files/
+gallery_files/
 order_item_files/
 invoice_files/
 controlled_documents/
