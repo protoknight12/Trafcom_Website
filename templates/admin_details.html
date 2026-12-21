@@ -220,7 +220,27 @@
 </script>
 <script>
     const ND_SERVICES = {{ services_data|tojson }};
+    // owner id -> {service id: factor}: the chosen owner's per-service discount/markup (Operation.cost)
+    const ND_FACTORS = {{ owner_factors|tojson }};
     let ndPendingOps = [];
+
+    function ndFactor(serviceId) {
+        const factor = (ND_FACTORS[document.getElementById('detail_owner_client_id').value] || {})[serviceId];
+        return factor === undefined ? 1 : factor;
+    }
+    // Same rounding as Python's round(x, 2) - copied from order_create.html.
+    function round2(x) {
+        let cents = Math.round(Number(x.toFixed(2)) * 100);
+        if (Number.isInteger(x * 8) && (x * 8) % 2 !== 0 && cents % 2 !== 0) cents -= Math.sign(x);
+        return cents / 100;
+    }
+    // "Name (rate)" at the chosen owner's rate, for the two service selects and the pending list.
+    function ndServiceLabel(service) {
+        const f = ndFactor(service.id);
+        return service.name + ' (' + (service.pricing_mode === 'length' ? ((service.price_per_meter_eur || 0) * f).toFixed(2) + ' €/м'
+            : service.pricing_mode === 'piece' ? ((service.price_per_piece_eur || 0) * f).toFixed(2) + ' €/бр.'
+            : (service.price_per_hour_eur * f).toFixed(2) + ' €/час') + ')';
+    }
 
     function ndService(serviceId) {
         return ND_SERVICES.find(function (s) { return s.id === serviceId; });
@@ -229,9 +249,10 @@
     function ndOpCost(serviceId, durationMinutes, lengthMm, pieces) {
         const service = ndService(serviceId);
         if (!service) return 0;
-        if (service.pricing_mode === 'length') return (lengthMm || 0) / 1000 * (service.price_per_meter_eur || 0);
-        if (service.pricing_mode === 'piece') return (pieces || 0) * (service.price_per_piece_eur || 0);
-        return (durationMinutes || 0) * (service.price_per_hour_eur / 60);
+        const cost = service.pricing_mode === 'length' ? (lengthMm || 0) / 1000 * (service.price_per_meter_eur || 0)
+            : service.pricing_mode === 'piece' ? (pieces || 0) * (service.price_per_piece_eur || 0)
+            : (durationMinutes || 0) * (service.price_per_hour_eur / 60);
+        return round2(cost * ndFactor(serviceId));
     }
     // Duration or length input by the chosen service + the price before "+ Добави в списъка".
     function ndUpdateOpPreview() {
@@ -246,9 +267,10 @@
         const value = parseFloat(document.getElementById(input).value);
         if (!(value > 0)) { el.textContent = ''; return; }
         const cost = mode === 'length' ? ndOpCost(service.id, null, value) : mode === 'piece' ? ndOpCost(service.id, null, null, value) : ndOpCost(service.id, value, null);
-        el.textContent = (mode === 'length' ? value + ' мм × ' + (service.price_per_meter_eur || 0).toFixed(2) + ' €/м'
-                         : mode === 'piece' ? value + ' бр. × ' + (service.price_per_piece_eur || 0).toFixed(3).replace(/0$/, '') + ' €/бр.'
-                         : value + ' мин × ' + service.price_per_hour_eur.toFixed(2) + ' €/час')
+        const factor = ndFactor(service.id);
+        el.textContent = (mode === 'length' ? value + ' мм × ' + ((service.price_per_meter_eur || 0) * factor).toFixed(2) + ' €/м'
+                         : mode === 'piece' ? value + ' бр. × ' + ((service.price_per_piece_eur || 0) * factor).toFixed(3).replace(/0$/, '') + ' €/бр.'
+                         : value + ' мин × ' + (service.price_per_hour_eur * factor).toFixed(2) + ' €/час')
             + ' = ' + cost.toFixed(2) + ' €';
     }
     ['nd_op_service_id', 'nd_op_duration_minutes', 'nd_op_length_mm', 'nd_op_pieces'].forEach(function (id) {
@@ -271,7 +293,6 @@
 
         ndPendingOps.push({
             serviceId: serviceId,
-            serviceName: serviceSelect.options[serviceSelect.selectedIndex].text,
             description: descriptionInput.value.trim(),
             durationMinutes: isLength || isPiece ? null : value,
             lengthMm: isLength ? value : null,
@@ -308,7 +329,7 @@
                 removeBtn.textContent = 'Премахни';
                 removeBtn.addEventListener('click', function () { removePendingDetailOperation(idx); });
                 const td = document.createElement('td');
-                td.textContent = op.serviceName + (op.description ? ' (' + op.description + ')' : '') +
+                td.textContent = ndServiceLabel(ndService(op.serviceId)) + (op.description ? ' (' + op.description + ')' : '') +
                     ' — ' + (op.lengthMm != null ? op.lengthMm + ' мм' : op.pieces != null ? op.pieces + ' бр.' : op.durationMinutes + ' мин') + ' — ' + cost.toFixed(2) + ' €';
                 td.appendChild(document.createElement('br'));
                 td.appendChild(removeBtn);
@@ -339,6 +360,21 @@
     }
     document.getElementById('detail_file').addEventListener('change', applyDetailManualPriceVisibility);
     applyDetailManualPriceVisibility();
+
+    // Another owner = other service rates: relabel both service selects, redo the preview and the pending list.
+    function applyDetailServiceOwner() {
+        ['detail_service', 'nd_op_service_id'].forEach(function (id) {
+            Array.prototype.forEach.call(document.getElementById(id).options, function (o) {
+                const service = ndService(parseInt(o.value, 10));
+                if (service) o.textContent = ndServiceLabel(service);
+            });
+        });
+        ndUpdateOpPreview();
+        renderPendingDetailOperations();
+    }
+    document.getElementById('detail_owner_client_id').addEventListener('change', applyDetailServiceOwner);
+    document.getElementById('detail_material').form.addEventListener('reset', function () { setTimeout(applyDetailServiceOwner, 0); });
+    applyDetailServiceOwner();
 
     // A private detail may be cut from its owner's stored lot: show only our lots (data-owner="")
     // and the chosen owner's; entity_picker.js skips hidden options.

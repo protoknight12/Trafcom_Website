@@ -693,18 +693,18 @@
                 <select id="op_service_id" data-create="{{ create_url('service') }}" onchange="toggleOpValueInput()">
                     <option value="">-- Изберете услуга --</option>
                     <optgroup label="По дължина (мм)">
-                        {% for s in services if s.pricing_mode == 'length' %}
-                        <option value="{{ s.id }}">{{ s.name }} ({{ "%.2f"|format(s.price_per_meter_eur) }} €/м)</option>
+                        {% for s in services_data if s.pricing_mode == 'length' %}
+                        <option value="{{ s.id }}">{{ s.name }} ({{ "%.2f"|format(s.price_per_meter_eur * s.factor) }} €/м)</option>
                         {% endfor %}
                     </optgroup>
                     <optgroup label="По брой">
-                        {% for s in services if s.pricing_mode == 'piece' %}
-                        <option value="{{ s.id }}">{{ s.name }} ({{ s.price_per_piece_eur|price3 }} €/бр.)</option>
+                        {% for s in services_data if s.pricing_mode == 'piece' %}
+                        <option value="{{ s.id }}">{{ s.name }} ({{ (s.price_per_piece_eur * s.factor)|price3 }} €/бр.)</option>
                         {% endfor %}
                     </optgroup>
                     <optgroup label="По време (мин)">
-                        {% for s in services if s.pricing_mode not in ('length', 'piece') %}
-                        <option value="{{ s.id }}">{{ s.name }} ({{ "%.2f"|format(s.price_per_hour_eur) }} €/час)</option>
+                        {% for s in services_data if s.pricing_mode not in ('length', 'piece') %}
+                        <option value="{{ s.id }}">{{ s.name }} ({{ "%.2f"|format(s.price_per_hour_eur * s.factor) }} €/час)</option>
                         {% endfor %}
                     </optgroup>
                 </select>
@@ -913,13 +913,11 @@
         function opCost(serviceId, durationMinutes, lengthMm, pieces) {
             const service = opServiceById(serviceId);
             if (!service) { return 0; }
-            if (service.pricing_mode === 'length') {
-                return (lengthMm || 0) / 1000 * (service.price_per_meter_eur || 0);
-            }
-            if (service.pricing_mode === 'piece') {
-                return (pieces || 0) * (service.price_per_piece_eur || 0);
-            }
-            return (durationMinutes || 0) * (service.price_per_hour_eur / 60);
+            const cost = service.pricing_mode === 'length' ? (lengthMm || 0) / 1000 * (service.price_per_meter_eur || 0)
+                : service.pricing_mode === 'piece' ? (pieces || 0) * (service.price_per_piece_eur || 0)
+                : (durationMinutes || 0) * (service.price_per_hour_eur / 60);
+            // factor = the owner's per-service discount/markup, as in Operation.cost
+            return round2(cost * (service.factor === undefined ? 1 : service.factor));
         }
 
         function toggleOpValueInput() {
@@ -942,9 +940,10 @@
             const value = parseFloat(document.getElementById(input).value);
             if (!(value > 0)) { el.textContent = {length: 'Въведете дължина', piece: 'Въведете брой'}[mode] || 'Въведете продължителност'; el.textContent += ', за да видите цената.'; return; }
             const cost = mode === 'length' ? opCost(service.id, null, value) : mode === 'piece' ? opCost(service.id, null, null, value) : opCost(service.id, value, null);
-            el.textContent = (mode === 'length' ? value + ' мм × ' + (service.price_per_meter_eur || 0).toFixed(2) + ' €/м'
-                             : mode === 'piece' ? value + ' бр. × ' + (service.price_per_piece_eur || 0).toFixed(3).replace(/0$/, '') + ' €/бр.'
-                             : value + ' мин × ' + service.price_per_hour_eur.toFixed(2) + ' €/час')
+            const factor = service.factor === undefined ? 1 : service.factor;
+            el.textContent = (mode === 'length' ? value + ' мм × ' + ((service.price_per_meter_eur || 0) * factor).toFixed(2) + ' €/м'
+                             : mode === 'piece' ? value + ' бр. × ' + ((service.price_per_piece_eur || 0) * factor).toFixed(3).replace(/0$/, '') + ' €/бр.'
+                             : value + ' мин × ' + (service.price_per_hour_eur * factor).toFixed(2) + ' €/час')
                 + ' = ' + cost.toFixed(2) + ' €';
             el.style.fontWeight = '700';
         }

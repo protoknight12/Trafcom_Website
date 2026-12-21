@@ -1104,12 +1104,17 @@ class Operation(db.Model):
     @property
     def cost(self):
         """duration_minutes priced at the linked Service's EUR/hour rate, length_mm at its EUR/meter rate when
-        the Service is length-based, or pieces x its EUR/piece rate when it is per piece."""
+        the Service is length-based, or pieces x its EUR/piece rate when it is per piece. A detail with an owner
+        pays the owner's per-service discount/markup (ClientServicePrice) - computed live, so a change of the
+        owner or of his terms shows at once (owner's decision 2026-12-21)."""
         if self.service.pricing_mode == 'length':
-            return round((self.length_mm or 0) / 1000.0 * (self.service.price_per_meter_eur or 0), 2)
-        if self.service.pricing_mode == 'piece':
-            return round((self.pieces or 0) * (self.service.price_per_piece_eur or 0), 2)
-        return round(self.duration_minutes * (self.service.price_per_hour_eur / 60.0), 2)
+            cost = (self.length_mm or 0) / 1000.0 * (self.service.price_per_meter_eur or 0)
+        elif self.service.pricing_mode == 'piece':
+            cost = (self.pieces or 0) * (self.service.price_per_piece_eur or 0)
+        else:
+            cost = self.duration_minutes * (self.service.price_per_hour_eur / 60.0)
+        owner = self.detail.owner_client if self.detail else None
+        return round(_apply_adjustment(cost, *_client_service_adjustment(owner, self.service)), 2)
 
 
 class ProductImage(db.Model):
@@ -5604,14 +5609,34 @@ def _apply_adjustment(amount, adjustment_type, adjustment_percent):
     return amount
 
 
+def _service_terms():
+    """(client id, service id) -> (adjustment_type, adjustment_percent) from ClientServicePrice. One query per app
+    context (Operation.cost runs for every operation on the list pages), cached in g; dropped by
+    _service_terms_flushed() / _material_quotes_rolled_back()."""
+    cache = g.get('_service_terms') if has_app_context() else None
+    if cache is None:
+        cache = {(r.client_id, r.service_id): (r.adjustment_type, r.adjustment_percent)
+                 for r in ClientServicePrice.query.all()}
+        if has_app_context():
+            g._service_terms = cache
+    return cache
+
+
 def _client_service_adjustment(client, service):
     """(adjustment_type, adjustment_percent) for this client+service from
     ClientServicePrice, or (None, 0) when no override row exists (or either
     argument is missing) - see _apply_adjustment()."""
     if not client or not service:
         return None, 0
-    row = ClientServicePrice.query.filter_by(client_id=client.id, service_id=service.id).first()
-    return (row.adjustment_type, row.adjustment_percent) if row else (None, 0)
+    return _service_terms().get((client.id, service.id), (None, 0))
+
+
+def _service_rows(services, client=None):
+    """services_data of the detail page's operation picker: list rates + `factor`, the owner's per-service
+    discount/markup an Operation of his detail is charged with (see Operation.cost)."""
+    return [{'id': s.id, 'name': s.name, 'pricing_mode': s.pricing_mode, 'price_per_hour_eur': s.price_per_hour_eur,
+             'price_per_meter_eur': s.price_per_meter_eur, 'price_per_piece_eur': s.price_per_piece_eur,
+             'factor': _apply_adjustment(1.0, *_client_service_adjustment(client, s))} for s in services]
 
 
 def _viewer_client():
@@ -6544,11 +6569,20 @@ def _material_quotes_flushed(session, flush_context):
         g.pop('_material_quotes', None)
 
 
+@db.event.listens_for(db.session, 'after_flush')
+def _service_terms_flushed(session, flush_context):
+    """A ClientServicePrice changed: the cached per-service client terms (_service_terms()) are stale."""
+    if has_app_context() and any(isinstance(o, ClientServicePrice)
+                                 for o in (*session.new, *session.dirty, *session.deleted)):
+        g.pop('_service_terms', None)
+
+
 @db.event.listens_for(db.session, 'after_soft_rollback')
 def _material_quotes_rolled_back(session, previous_transaction):
     session.info.pop('quote_reprice_lots', None)
     if has_app_context():
         g.pop('_material_quotes', None)
+        g.pop('_service_terms', None)
 
 
 @db.event.listens_for(db.session, 'before_commit')
@@ -12919,8 +12953,12 @@ def admin_details():
                       'pricing_mode': s.pricing_mode, 'price_per_meter_eur': s.price_per_meter_eur,
                       'price_per_piece_eur': s.price_per_piece_eur} for s in services]
     clients = Client.query.order_by(Client.name).all()
+    owner_factors = {}      # owner id -> {service id: factor}, what Operation.cost applies for that owner
+    for (client_id, service_id), terms in _service_terms().items():
+        owner_factors.setdefault(client_id, {})[service_id] = _apply_adjustment(1.0, *terms)
     return render_template('admin_details.html', materials=materials, details=details, services=services,
-                            services_data=services_data, clients=clients, active_page='admin_details')
+                            services_data=services_data, clients=clients, owner_factors=owner_factors,
+                            active_page='admin_details')
 
 
 @app.route('/admin/products')
@@ -17292,10 +17330,7 @@ def detail_dxf_dashboard(detail_id):
     # Plain dicts for the client-side pending-operations cart (see
     # detail_dxf_dashboard.html) to compute a live running total without a
     # round-trip per row - same convention as order_create()'s products_data.
-    services_data = [{'id': s.id, 'name': s.name, 'price_per_hour_eur': s.price_per_hour_eur,
-                       'pricing_mode': s.pricing_mode, 'price_per_meter_eur': s.price_per_meter_eur,
-                       'price_per_piece_eur': s.price_per_piece_eur}
-                      for s in services]
+    services_data = _service_rows(services, detail.owner_client)
     # Other allowed materials with the list price of the detail in each (admin tab "Материал и размери").
     alt_materials = [(dm, _detail_total_price(detail, dm.material)) for dm in detail.alt_materials if dm.material]
     # "Технология на рязане": each machine's stored speeds for this detail's Вид + thickness (filled in on pick).
