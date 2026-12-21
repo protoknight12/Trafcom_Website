@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-21 10:08+0200\n"
+"POT-Creation-Date: 2026-12-21 11:11+0200\n"
 "PO-Revision-Date: 2026-09-02 12:54+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -1680,26 +1680,34 @@ msgstr "Send link"
 msgid "Обратно към вход"
 msgstr "Back to login"
 
-#: templates/gallery.html:7 templates/gallery.html:31
+#: templates/gallery.html:7 templates/gallery.html:39
 #: templates/partials/navbar.html:29
 msgid "Галерия"
 msgstr "Gallery"
 
-#: templates/gallery.html:8 templates/gallery.html:32
+#: templates/gallery.html:8 templates/gallery.html:40
 msgid "Снимки на готови детайли, изработени от Трафком ООД."
 msgstr "Photos of finished parts made by Trafcom Ltd."
 
-#: templates/gallery.html:40
+#: templates/gallery.html:48
 msgid "Снимка на готов детайл"
 msgstr "Photo of a finished part"
 
-#: templates/gallery.html:49
+#: templates/gallery.html:57
 msgid "Все още няма публикувани снимки. Заповядайте отново скоро."
 msgstr "No photos published yet. Please check back soon."
 
-#: templates/gallery.html:54
+#: templates/gallery.html:62
 msgid "Затвори"
 msgstr "Close"
+
+#: templates/gallery.html:65
+msgid "Предишна снимка"
+msgstr "Previous photo"
+
+#: templates/gallery.html:66
+msgid "Следваща снимка"
+msgstr "Next photo"
 
 #: templates/generator.html:7
 msgid "Генератор на Панели"

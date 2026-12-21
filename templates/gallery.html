@@ -17,8 +17,15 @@
         .gallery-item:hover, .gallery-item:focus-visible { border-color: var(--accent-secondary); }
         .gallery-item img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
         .gallery-item span { display: block; padding: 8px 12px; }
-        .form-dialog.gallery-dialog { width: fit-content; max-width: min(1200px, calc(100vw - 32px)); }
-        .gallery-dialog img { display: block; max-width: 100%; max-height: calc(100vh - 210px); margin: 1.5rem auto 0; }
+        /* fixed size, so the arrows do not jump between photos */
+        .form-dialog.gallery-dialog { width: min(1000px, calc(100vw - 32px), calc(100vh - 80px)); max-width: none; }
+        .gallery-dialog img { display: block; width: 100%; height: calc(100vh - 210px); max-height: calc(100vw - 72px);
+            object-fit: contain; margin: 1.5rem auto 0; }
+        .gallery-nav { position: absolute; top: 45%; width: 44px; height: 44px; border-radius: 50%; border: 0;
+            background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 1.8rem; line-height: 1; cursor: pointer; }
+        .gallery-nav:hover, .gallery-nav:focus-visible { background: rgba(0, 0, 0, 0.8); }
+        .gallery-prev { left: 12px; }
+        .gallery-next { right: 12px; }
         .gallery-dialog p { margin: 8px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
     </style>
 </head>
@@ -54,6 +61,10 @@
     <dialog class="form-dialog gallery-dialog" id="galleryDialog">
         <button type="button" class="dialog-close" data-dialog-close aria-label="{{ _('Затвори') }}">&times;</button>
         <img id="galleryImage" src="" alt="">
+        {% if photos|length > 1 %}
+        <button type="button" class="gallery-nav gallery-prev" data-step="-1" aria-label="{{ _('Предишна снимка') }}">&#8249;</button>
+        <button type="button" class="gallery-nav gallery-next" data-step="1" aria-label="{{ _('Следваща снимка') }}">&#8250;</button>
+        {% endif %}
         <h3 id="galleryTitle"></h3>
         <p id="galleryDescription"></p>
     </dialog>
@@ -63,16 +74,39 @@
 {% include 'partials/sticky_cta.html' %}
 
 <script>
-    document.querySelectorAll('.gallery-item').forEach(function (item) {
-        item.addEventListener('click', function () {
+    (function () {
+        var items = document.querySelectorAll('.gallery-item');
+        var dialog = document.getElementById('galleryDialog');  // Esc closes a modal <dialog> by itself
+        var current = 0;
+
+        function show(index) {
+            current = (index + items.length) % items.length;  // wraps around at both ends
+            var item = items[current];
             var img = document.getElementById('galleryImage');
             img.src = item.dataset.full;
             img.alt = item.dataset.alt;
             document.getElementById('galleryTitle').textContent = item.dataset.title;
             document.getElementById('galleryDescription').textContent = item.dataset.description;
-            document.getElementById('galleryDialog').showModal();
+        }
+
+        items.forEach(function (item, index) {
+            item.addEventListener('click', function () { show(index); dialog.showModal(); });
         });
-    });
+        dialog.addEventListener('click', function (e) {
+            var nav = e.target.closest('[data-step]');
+            if (nav) { show(current + Number(nav.dataset.step)); return; }
+            // a click on the backdrop targets the dialog itself but lands outside its box
+            var box = dialog.getBoundingClientRect();
+            if (e.target === dialog && (e.clientX < box.left || e.clientX > box.right ||
+                    e.clientY < box.top || e.clientY > box.bottom)) dialog.close();
+        });
+        dialog.addEventListener('keydown', function (e) {
+            if (e.key === 'ArrowLeft') show(current - 1);
+            else if (e.key === 'ArrowRight') show(current + 1);
+            else return;
+            e.preventDefault();
+        });
+    })();
 </script>
 </body>
 </html>
