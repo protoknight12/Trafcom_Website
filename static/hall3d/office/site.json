@@ -1,5 +1,5 @@
 {
- "about": "The company's office (its plot is the yellow contour the owner drew, 2026-12-22). Metres: X towards azimuth `az`, Y up from the street, Z towards az + 90. Plan positions are measured on the satellite picture (+-0.3 m); heights come from the owner's photos (+-0.5 m), tilts and the module type are estimates until the owner confirms them (see `assumed`). `system` = real / modelled production of March - November 2026 (each month 0.82-0.89; FusionSolar against solar.py with NASA POWER's clouds): cables, inverter, age, dirt. `strings` = {field: [[string, modules], ...]} in the order of the modules, one of ~240 layouts that fit the strings' voltages and the trackers' lifetime shares: a proposal, not a finding. A roof with `rack` is a field of modules on a metal frame, `open` = a canopy on posts, `mast` = [x, z, top]. Read by solar_site.py.",
+ "about": "The company's office (its plot is the yellow contour the owner drew, 2026-12-22). Metres: X towards azimuth `az`, Y up from the street, Z towards az + 90. Plan positions are measured on the satellite picture (+-0.3 m); heights come from the owner's photos (+-0.5 m), tilts and the module type are estimates until the owner confirms them (see `assumed`). `system` = real / modelled production of March - November 2026 (each month 0.82-0.89; FusionSolar against solar.py with NASA POWER's clouds): cables, inverter, age, dirt. `strings` = {field: [[string, modules], ...]} in the order of the modules, one of ~240 layouts that fit the strings' voltages and the trackers' lifetime shares: a proposal, not a finding. `best` = the same form, the recommended wiring: one direction per string, equal strings on a shared tracker; about 1.2 % more a year than `strings`. A roof with `rack` is a field of modules on a metal frame, `open` = a canopy on posts, `mast` = [x, z, top]. Read by solar_site.py.",
  "name": "Офис на Трафком ООД", "address": "гр. Тетевен, ул. „Ал. Стамболийски“ 36",
  "lat": 42.92032, "lon": 24.256036, "az": 57.5, "centre": [20, 13], "street_m": 457.5,
  "ground": [0.597, 0.1749, -0.1047],
@@ -40,6 +40,7 @@
   {"poly": [[2.0, -12.0], [15.5, -12.0], [15.5, 0.0], [2.0, 0.0]], "apex": [8.3, -6.3, 9.6], "eave": 7.0}
  ],
  "strings": {"A1": [[3, 12]], "A2": [[1, 12]], "A3": [[1, 7], [2, 3]], "B1": [[2, 9], [4, 9]], "B2": [[2, 6]], "B3": [[2, 1], [7, 4]], "B4": [[5, 6]], "B5": [[5, 5]], "B6": [[4, 3]], "B7": [[7, 3]], "C1": [[5, 5]]},
+ "best": {"A1": [[3, 12]], "A2": [[1, 12]], "A3": [[1, 10]], "B1": [[7, 8], [6, 1], [7, 9]], "B2": [[5, 6]], "B3": [[5, 5]], "B4": [[6, 6]], "B5": [[6, 5]], "B6": [[5, 3]], "B7": [[5, 3]], "C1": [[6, 5]]},
  "groups": [
   {"id": "A1", "roof": "main_nw", "start": 12.1, "top": 10.35, "n": 12, "rows": 1},
   {"id": "A2", "roof": "main_se", "start": 7.9, "top": 11.1, "n": 12, "rows": 1},

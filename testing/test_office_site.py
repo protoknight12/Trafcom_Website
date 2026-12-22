@@ -129,6 +129,8 @@ def test_strings_edits_and_expected_production():
     assert guest.get('/admin/office-roof').status_code != 200 and guest.post('/admin/office-roof/save', json={'watt': 400}).status_code != 200
     assert '"proposal"' not in guest.get('/factory3d?site=office').get_data(as_text=True)
     assert [site.strings.count(n) for n in range(9)] == [0, 19, 19, 12, 12, 16, 0, 7, 0] and site.proposal
+    assert [site.best.count(n) for n in range(9)] == [0, 22, 0, 12, 0, 17, 17, 17, 0] and '"best"' not in guest.get('/factory3d?site=office').get_data(as_text=True)
+    assert all(len({site.data['roofs'][m['roof']]['down'] for m, s in zip(site.modules, site.best) if s == n}) == 1 for n in (1, 3, 5, 6, 7))     # one direction per string
 
     june = browser.get('/admin/office-roof/forecast?month=2026-06').get_json()
     assert 3900 < june['total']['kwh'][0] < 4900 and june['total']['actual_kwh'] == [192.9]        # FusionSolar: 4533 kWh
@@ -143,7 +145,7 @@ def test_strings_edits_and_expected_production():
     assert r['strings'].count(8) == 2 and r['strings'].count(3) == 10 and r['proposal']
     assert not save(confirm=True).get_json()['proposal']
     r = save(field='B2', n=7, rows=1, start=8.3, top=28.4).get_json()
-    assert len(r['modules']) == 86 and r['strings'].count(0) == 1 and r['edited'] == ['B2']
+    assert r['best'] is None and len(r['modules']) == 86 and r['strings'].count(0) == 1 and r['edited'] == ['B2']
     rack = next(q for q in r['roofs'] if q['id'] == 'rack_b2')
     assert max(c[2] for c in rack['corners']) > 15
     assert '"B2-1-7"' in browser.get('/factory3d?site=office').get_data(as_text=True)               # the 3D map follows

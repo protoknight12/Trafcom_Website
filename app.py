@@ -33781,7 +33781,7 @@ def admin_office_roof_forecast():
 def _office_roof():
     """What the office's roof page draws. The string of a module is admin information, so it is not in Site.page(), which customers get too."""
     site, changes = _office(), json.loads(get_text(_OFFICE_ROOF_KEY, '{}'))
-    return {**site.page(), 'strings': site.strings, 'proposal': site.proposal, 'edited': sorted(changes.get('fields', {})),
+    return {**site.page(), 'strings': site.strings, 'best': site.best, 'proposal': site.proposal, 'edited': sorted(changes.get('fields', {})),
             'fields': [{k: g[k] for k in ('id', 'roof', 'n', 'rows', 'start', 'top')} for g in site.data['groups']]}
 
 

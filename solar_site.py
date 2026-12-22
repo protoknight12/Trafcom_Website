@@ -78,10 +78,18 @@ class Site:
                 roof['poly'] = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]
                 self.corners[roof['id']] = [[x, round(height(roof['id'], x, z), 3), z] for x, z in roof['poly']]
         self.roof_of = np.array([m['roof'] for m in self.modules])
-        proposed = {}
-        for g, parts in d['strings'].items():
-            keys = iter([m['key'] for m in self.modules if m['group'] == g])
-            proposed.update((k, s) for s, n in parts for _, k in zip(range(n), keys))
+
+        def wiring(layout):                      # {field: [[string, modules], ...]} -> {module key: string}
+            out = {}
+            for g, parts in layout.items():
+                keys = iter([m['key'] for m in self.modules if m['group'] == g])
+                out.update((k, s) for s, n in parts for _, k in zip(range(n), keys))
+            return out
+
+        proposed, best = wiring(d['strings']), wiring(d['best'])
+        self.best = [best.get(m['key'], 0) for m in self.modules]               # recommended strings; None once the number of modules was edited
+        if 0 in self.best or len(self.best) != sum(n for parts in d['best'].values() for _, n in parts):
+            self.best = None
         self.days = {}                           # finished days of expected production, kept here by _solar_days()
         self.proposal = not changes.get('confirmed')
         self.strings = [changes.get('strings', proposed).get(m['key'], 0) for m in self.modules]
