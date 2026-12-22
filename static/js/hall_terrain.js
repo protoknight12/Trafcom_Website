@@ -4,17 +4,21 @@
 // the yard, the building and the panels is the scene's ordinary shadow map: the mesh is a caster like everything else.
 import * as THREE from 'three';
 
-const R0 = 60, LG = Math.log(1.04), NR = 135, NS = 360, CX = 28, CZ = 6;
+const R0 = 60, LG = Math.log(1.04), NR = 135, NS = 360;
 
-export function terrain(gltf) {
+export function terrain(gltf, CX = 28, CZ = 6) {              // CX, CZ = the middle of the grid (default: the hall's; the office has its own file and centre)
     let mesh = null;
     gltf.scene.traverse(o => { if (o.isMesh) mesh = o; });
-    const pos = mesh.geometry.attributes.position, H = new Float32Array(NR * NS);
+    const pos = mesh.geometry.attributes.position, H = new Float32Array(NR * NS).fill(NaN);
     let top = 0;
     for (let i = 0; i < pos.count; i++) {                      // the compression shuffles the vertices: sort the heights back into the grid
         const dx = pos.getX(i) - CX, dz = pos.getZ(i) - CZ, r = Math.round(Math.log(Math.hypot(dx, dz) / R0) / LG);
         H[Math.max(0, Math.min(NR - 1, r)) * NS + (Math.round(Math.atan2(dz, dx) * 180 / Math.PI) + NS) % NS] = pos.getY(i);
         top = Math.max(top, pos.getY(i));
+    }
+    for (let k = 0; k < 2 * H.length; k++) {                   // near the middle two vertices can round to one spoke: the empty one takes its neighbour's height
+        const i = k % H.length, j = i % NS ? i - 1 : i + NS - 1;
+        if (Number.isNaN(H[i])) H[i] = H[j];
     }
     const height = (x, z) => {
         const dx = x - CX, dz = z - CZ, f = Math.log(Math.hypot(dx, dz) / R0) / LG;
@@ -22,6 +26,7 @@ export function terrain(gltf) {
         const a = (Math.atan2(dz, dx) * 180 / Math.PI + NS) % NS, i = Math.floor(f), j = Math.floor(a) % NS, j1 = (j + 1) % NS, u = f - i, v = a - Math.floor(a);
         return (H[i * NS + j] * (1 - v) + H[i * NS + j1] * v) * (1 - u) + (H[(i + 1) * NS + j] * (1 - v) + H[(i + 1) * NS + j1] * v) * u;
     };
+    mesh.userData.height = height;
     // does a mountain stand between point p and the sun (v = unit vector towards it)?
     mesh.userData.blocked = (p, v) => {
         const h = Math.max(1e-3, Math.hypot(v.x, v.z));

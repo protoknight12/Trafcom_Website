@@ -120,6 +120,7 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
 <main class="dashboard-container" style="margin-top: 20px; max-width: 98vw;">
     <h1 style="margin-top:0">{{ _('Фабрика 3D') }}</h1>
     <div class="f3-bar" id="f3-tabs">
+        {% include 'partials/factory3d_sites.html' %}
         {% if is_admin %}
         <div class="grp">
             <button class="f3-btn active" data-m="3d">{{ _('3D карта') }}</button>

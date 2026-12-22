@@ -33,6 +33,7 @@ from contextlib import contextmanager
 import fscut
 import hvac
 import solar
+import solar_site
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
 from openpyxl import Workbook
 from flask_sqlalchemy import SQLAlchemy
@@ -10196,8 +10197,20 @@ def _hall_page(initial):
 @app_access_required('factory3d')
 def factory3d():
     """Client-facing 3D model of the hall (layout in HallMachine). A machine linked to a ServiceMachineCard shows that card on click;
-    admins get the editor and roof tabs and the full machine information on the same page."""
+    admins get the editor and roof tabs and the full machine information on the same page.
+    ?site=office = the company's office with its own solar installation (static/hall3d/office/site.json); nothing of it is mixed with the hall."""
+    if _sun_site() == 'office':
+        return render_template('factory3d_office.html', site=_office().page(), is_admin=current_user.is_admin, active_page='factory3d')
     return _hall_page('3d')
+
+
+@lru_cache(maxsize=1)
+def _office():
+    return solar_site.Site(os.path.join(app.static_folder, 'hall3d', 'office', 'site.json'))
+
+
+def _sun_site():
+    return 'office' if request.args.get('site') == 'office' else 'hall'
 
 
 @app.route('/admin/hall')
@@ -10506,7 +10519,9 @@ HALL_EQUIPMENT_DEFAULTS = {'panel': (0.8, 0.25, 1.2, 1.4), 'convector': (1.0, 0.
 @limiter.exempt
 def api_hall_sun():
     """Sun position (compass azimuth, altitude in degrees; hz = height of the skyline there) now and every 10 minutes of ?date= (default
-    today, local time), plus the sunlit periods of that day (minutes, _sun_lit_periods()), for the 3D map's sun lighting."""
+    today, local time), plus the sunlit periods of that day (minutes, _sun_lit_periods()), for the 3D map's sun lighting.
+    ?site=office = with the skyline seen from the office (the sun itself stands the same: 640 m are under 0.01 degrees)."""
+    site = _sun_site()
     now = datetime.now()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     try:
@@ -10518,9 +10533,9 @@ def api_hall_sun():
 
     def pos(local):
         p = _sun_at_local(local)
-        return {'az': round(p['azimuth'], 1), 'alt': round(p['altitude'], 1), 'hz': round(_horizon_altitude(p['azimuth']), 1)}
+        return {'az': round(p['azimuth'], 1), 'alt': round(p['altitude'], 1), 'hz': round(_horizon_altitude(p['azimuth'], site), 1)}
 
-    return jsonify({'now': dict(pos(now), m=now.hour * 60 + now.minute), 'date': start.strftime('%Y-%m-%d'), 'lit': _sun_lit_periods(start)[1],
+    return jsonify({'now': dict(pos(now), m=now.hour * 60 + now.minute), 'date': start.strftime('%Y-%m-%d'), 'lit': _sun_lit_periods(start, site=site)[1],
                     'day': [dict(pos(start + timedelta(minutes=m)), m=m) for m in range(0, 1441, 10)]})
 
 
@@ -10529,7 +10544,7 @@ def api_hall_sun():
 @limiter.exempt
 def api_hall_sun_year():
     """One row per week of this year for the 3D map's year chart: daylight and direct-sun periods in minutes of the local day."""
-    return jsonify({'weeks': _sun_year(datetime.now().year)})
+    return jsonify({'weeks': _sun_year(datetime.now().year, _sun_site())})
 
 
 def _hall_auto_place(keep=False, only=None):
@@ -33183,24 +33198,25 @@ def _sun_at_local(local):
     return _sun_position(datetime.utcfromtimestamp(local.timestamp()))
 
 
-@lru_cache(maxsize=1)
-def _horizon():
+@lru_cache(maxsize=2)
+def _horizon(site='hall'):
     """Height of the mountain skyline seen from the roof, degrees, one value per half degree of azimuth from north
-    (static/hall3d/horizon.json, made with the 3D map's mountains by blender/build_terrain.py). No file = a flat horizon."""
+    (static/hall3d/horizon.json, the office's in static/hall3d/office/; made with the 3D map's mountains by blender/build_terrain.py).
+    No file = a flat horizon."""
     try:
-        with open(os.path.join(app.static_folder, 'hall3d', 'horizon.json'), encoding='utf-8') as f:
+        with open(os.path.join(app.static_folder, 'hall3d', 'office' if site == 'office' else '', 'horizon.json'), encoding='utf-8') as f:
             return json.load(f)
     except (OSError, ValueError):
         return [0.0] * 720
 
 
-def _horizon_altitude(azimuth):
-    hz, k = _horizon(), azimuth * 2
+def _horizon_altitude(azimuth, site='hall'):
+    hz, k = _horizon(site), azimuth * 2
     i = int(k)
     return hz[i % len(hz)] + (hz[(i + 1) % len(hz)] - hz[i % len(hz)]) * (k - i)
 
 
-def _sun_lit_periods(start, step=5):
+def _sun_lit_periods(start, step=5, site='hall'):
     """(daylight, direct sun) periods of the local day beginning at `start`, each [[from, to], ...] in minutes: the sun above the flat
     horizon, and above the mountains too. Crossings are interpolated between the samples; clouds and near trees are not known."""
     mins = range(0, 1441, step)
@@ -33217,15 +33233,15 @@ def _sun_lit_periods(start, step=5):
                     out[-1][1] = x
         return [p for p in out if p[1] > p[0]]
 
-    return above([p['altitude'] for p in pos]), above([p['altitude'] - _horizon_altitude(p['azimuth']) for p in pos])
+    return above([p['altitude'] for p in pos]), above([p['altitude'] - _horizon_altitude(p['azimuth'], site) for p in pos])
 
 
-@lru_cache(maxsize=2)
-def _sun_year(year):
+@lru_cache(maxsize=4)
+def _sun_year(year, site='hall'):
     weeks = []
     for w in range(53):
         day = datetime(year, 1, 1) + timedelta(days=7 * w)
-        light, lit = _sun_lit_periods(day, 10)
+        light, lit = _sun_lit_periods(day, 10, site)
         weeks.append({'date': day.strftime('%Y-%m-%d'), 'day': light, 'lit': lit})
     return weeks
 

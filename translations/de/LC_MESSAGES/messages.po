@@ -2922,3 +2922,29 @@ msgstr "Meine Bibliothek"
 msgid "Изход"
 msgstr "Abmelden"
 
+msgid "Хале"
+msgstr "Halle"
+
+msgid "Офис на Трафком ООД"
+msgstr "Büro der Trafcom GmbH"
+
+msgid "Отзад"
+msgstr "Hinten"
+
+msgid "покрив"
+msgstr "Dach"
+
+msgid "наклон"
+msgstr "Neigung"
+
+msgid "Час"
+msgstr "Uhrzeit"
+
+msgid "други панели"
+msgstr "andere Module"
+
+msgid "Предварителен модел: височините, наклоните и мощността на панелите са приблизителни."
+msgstr "Vorläufiges Modell: Höhen, Neigungen und Modulleistung sind Näherungswerte."
+
+msgid "3D моделът не се зареди. Презаредете страницата."
+msgstr "Das 3D-Modell wurde nicht geladen. Laden Sie die Seite neu."

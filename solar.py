@@ -41,8 +41,8 @@ def _dot(a, b):
 NORMAL = ((0.0, math.cos(TILT), -math.sin(TILT)), (0.0, math.cos(TILT), math.sin(TILT)))
 
 
-def sun_vector(azimuth, altitude):
-    a, h = math.radians(azimuth - HALL_AZ), math.radians(altitude)
+def sun_vector(azimuth, altitude, az=HALL_AZ):
+    a, h = math.radians(azimuth - az), math.radians(altitude)
     return math.cos(a) * math.cos(h), math.sin(h), math.sin(a) * math.cos(h)
 
 
@@ -93,11 +93,11 @@ def clear_sky(alt, day_of_year):
     return s, i0, beam, beam * s + max(0.0, 0.271 * i0 - 0.294 * beam) * s
 
 
-def irradiance(sun, day_of_year, cloud, open_=1.0):
-    """W/m2 on the two slopes: ((beam back, beam front), diffuse). sun = {'azimuth', 'altitude'}, cloud 0..1, open_ = sun_open()."""
+def irradiance(sun, day_of_year, cloud, open_=1.0, normals=NORMAL, az=HALL_AZ):
+    """W/m2 on the slopes (default: the hall's two): ((beam back, beam front), diffuse). sun = {'azimuth', 'altitude'}, cloud 0..1, open_ = sun_open()."""
     alt = sun['altitude']
     if alt <= 0:
-        return (0.0, 0.0), 0.0
+        return (0.0,) * len(normals), 0.0
     s, i0, beam, clear = clear_sky(alt, day_of_year)
     ghi = clear * (1 - CLOUD_A * min(1.0, max(0.0, cloud)) ** CLOUD_B)
     kt = ghi / (i0 * s)
@@ -109,8 +109,8 @@ def irradiance(sun, day_of_year, cloud, open_=1.0):
         fd = 0.165
     dhi = max(fd * ghi, ghi - beam * s)
     direct = open_ * (ghi - dhi) / s
-    v, beams = sun_vector(sun['azimuth'], alt), []
-    for n in NORMAL:
+    v, beams = sun_vector(sun['azimuth'], alt, az), []
+    for n in normals:
         c = _dot(n, v)
         beams.append(direct * c * max(0.0, 1 - 0.05 * (1 / c - 1)) if c > 0.05 else 0.0)      # ASHRAE reflection loss at flat angles
     return tuple(beams), dhi * SKY_VIEW

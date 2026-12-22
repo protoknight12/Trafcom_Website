@@ -1,0 +1,5 @@
+{# the two places of /factory3d; `site` is passed only by the office page #}
+<div class="grp" id="f3-sites">
+    <a class="f3-btn{{ '' if site else ' active' }}" style="text-decoration:none" href="{{ url_for('factory3d') }}">🏭 {{ _('Хале') }}</a>
+    <a class="f3-btn{{ ' active' if site else '' }}" style="text-decoration:none" href="{{ url_for('factory3d', site='office') }}">🏢 {{ _('Офис на Трафком ООД') }}</a>
+</div>

@@ -4,8 +4,8 @@ import * as THREE from 'three';
 
 export const RISE = 1.2, HALL_AZ = 307;                        // ridge above the eave; compass direction of the hall's +X (satellite picture, 2026-12-22)
 
-export function sunVector(az, alt) {                           // unit vector towards the sun
-    const a = (az - HALL_AZ) * Math.PI / 180, h = alt * Math.PI / 180;
+export function sunVector(az, alt, x = HALL_AZ) {              // unit vector towards the sun; x = compass direction of +X (default: the hall's)
+    const a = (az - x) * Math.PI / 180, h = alt * Math.PI / 180;
     return new THREE.Vector3(Math.cos(a) * Math.cos(h), Math.sin(h), Math.sin(a) * Math.cos(h));
 }
 
@@ -45,8 +45,8 @@ export function roofCasters({ D, H }, capMat, trimMat) {
 // 5 points of every module are checked against the mountains (blocked(p, v), see hall_terrain.js; null = only `behind` is known) and the casters.
 // modules: objects with userData.slope; each gets userData.shade = [causes]. Result per slope: {total, shaded, light: sunlit part of the points, by: {cause: modules}}
 const ray = new THREE.Raycaster(), P = new THREE.Vector3();
-export function panelShade(modules, casters, v, { l, w, blocked = null, behind = false }) {
-    const res = [0, 1].map(() => ({ total: 0, shaded: 0, light: 0, by: {} })), x = l * 0.45, z = w * 0.45;
+export function panelShade(modules, casters, v, { l, w, blocked = null, behind = false, slopes = 2 }) {
+    const res = Array.from({ length: slopes }, () => ({ total: 0, shaded: 0, light: 0, by: {} })), x = l * 0.45, z = w * 0.45;
     let sunny = !blocked && !behind;
     casters.forEach(c => c.updateWorldMatrix(true, false));
     modules.forEach(m => {
