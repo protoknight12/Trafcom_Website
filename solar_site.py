@@ -27,9 +27,16 @@ def inside(poly, x, z):
 
 
 class Site:
-    def __init__(self, path):
+    def __init__(self, path, changes=None):
+        """changes = what was edited on the roof page: {'watt': W, 'fields': {id: {'n', 'rows', 'start', 'top'}},
+        'strings': {module key: number}, 'confirmed': True once the owner says the strings are right}.
+        ValueError when a field does not fit on its roof."""
         with open(path, encoding='utf-8') as f:
             self.data = d = json.load(f)
+        changes = changes or {}
+        d['module']['watt'] = changes.get('watt') or d['module']['watt']
+        for g in d['groups']:
+            g.update(changes.get('fields', {}).get(g['id'], {}))
         self.az, m = d['az'], d['module']
         self.roofs = [r['id'] for r in d['roofs']]
         self.normals, planes = [], {}
@@ -50,6 +57,7 @@ class Site:
         for g in d['groups']:
             dx, dz, t, _ = planes[g['roof']]
             cos = 1 / math.hypot(1, t)
+            first = len(self.modules)
             for row in range(g['rows']):
                 for col in range(g['n']):
                     along, down = g['start'] + col * m['pitch'] + m['w'] / 2, (row * (m['l'] + 0.02) + m['l'] / 2) * cos
@@ -60,6 +68,23 @@ class Site:
                         s, w = a * m['l'] * 0.45 * cos, b * m['w'] * 0.45
                         px, pz = x + dx * s + dz * w, z + dz * s + dx * w
                         points.append((px, height(g['roof'], px, pz) + LIFT / cos + 0.05, pz))
+            roof = d['roofs'][self.roofs.index(g['roof'])]
+            under = [r['poly'] for r in d['roofs'] if not r.get('rack')] if roof.get('rack') else [roof['poly']]
+            if not all(any(inside(p, np.array(m['c'][0]), np.array(m['c'][2])) for p in under) for m in self.modules[first:]):
+                raise ValueError(g['id'])
+            if roof.get('rack') and g['id'] in changes.get('fields', {}):            # the frame is as large as its field
+                px, pz = np.array(points[first * 5:])[:, 0], np.array(points[first * 5:])[:, 2]
+                x0, x1, z0, z1 = (round(float(v), 2) for v in (px.min() - 0.1, px.max() + 0.1, pz.min() - 0.1, pz.max() + 0.1))
+                roof['poly'] = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]
+                self.corners[roof['id']] = [[x, round(height(roof['id'], x, z), 3), z] for x, z in roof['poly']]
+        self.roof_of = np.array([m['roof'] for m in self.modules])
+        proposed = {}
+        for g, parts in d['strings'].items():
+            keys = iter([m['key'] for m in self.modules if m['group'] == g])
+            proposed.update((k, s) for s, n in parts for _, k in zip(range(n), keys))
+        self.days = {}                           # finished days of expected production, kept here by _solar_days()
+        self.proposal = not changes.get('confirmed')
+        self.strings = [changes.get('strings', proposed).get(m['key'], 0) for m in self.modules]
         self.points = np.array(points)
         xs, zs = [c[0] for r in self.corners.values() for c in r], [c[2] for r in self.corners.values() for c in r]
         self.x0, self.z0 = min(xs), min(zs)
@@ -91,20 +116,15 @@ class Site:
         free = ~(roof > self.points[:, 1:2] + step * up + 0.03).any(axis=1)
         return free.reshape(-1, 5).mean(axis=1)
 
-    def power(self, strings, watt, sun, day_of_year, cloud, air_temp, open_=1.0):
-        """Expected DC watts, {(roof index, string): W}; strings = the string number of every module, in the order of `modules`."""
+    def power(self, sun, day_of_year, cloud, air_temp, open_=1.0):
+        """Expected DC watts per string, {(0, string): W} (0 = the one inverter; string 0 = not assigned)."""
         beam, diffuse = solar.irradiance(sun, day_of_year, cloud, open_, self.normals, self.az)
         if not diffuse:
             return {}
-        light, area = self.light(round(sun['azimuth']), round(sun['altitude'])), {}
-        for m, s, lit in zip(self.modules, strings, light):
-            n, total = area.get((m['roof'], s), (0, 0.0))
-            area[(m['roof'], s)] = (n + 1, total + lit)
-        out = {}
-        for k, (n, lit) in area.items():
-            irr = diffuse + beam[k[0]] * lit / n
-            out[k] = float(n * watt * irr / 1000 * (1 + solar.TEMP_COEFF * (air_temp + 0.03 * irr - 25)) * solar.SYSTEM)
-        return out
+        irr = diffuse + np.array(beam)[self.roof_of] * self.light(round(sun['azimuth'] / 2) * 2, round(sun['altitude'] / 2) * 2)
+        watts = self.data['module']['watt'] * irr / 1000 * (1 + solar.TEMP_COEFF * (air_temp + 0.03 * irr - 25)) * self.data['system']
+        total = np.bincount(self.strings, watts)
+        return {(0, s): float(total[s]) for s in sorted(set(self.strings))}
 
     def page(self):
         """What the pages draw."""

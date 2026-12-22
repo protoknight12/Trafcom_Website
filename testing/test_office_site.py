@@ -11,7 +11,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'of
 
 import fusionsolar
 import solar_site
-from app import OfficeSolarReading, User, _office_solar_tick, _horizon, _sun_lit_periods, app, db
+from app import OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_months, _office_solar_tick, _horizon, _sun_lit_periods, app, db
 
 OFFICE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d', 'office')
 site = solar_site.Site(os.path.join(OFFICE, 'site.json'))
@@ -110,6 +110,72 @@ def test_live_reading(monkeypatch):
     assert now['strings'] == [{'n': 1, 'u': 705.1, 'i': 0.5}, {'n': 6, 'u': 601.0, 'i': 0}] and len(answers[0].get_json()['curve']) == 2
     assert answers[1].status_code != 200                                                            # not for customers
     assert fusionsolar.reading({}, {}, {})['load'] is None                                          # the night: nothing reported
+
+
+def test_strings_edits_and_expected_production():
+    app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+    with app.app_context():
+        db.create_all()
+        for name, role in (('roofer', 'admin'), ('guest', 'regular_user')):
+            db.session.add(User(username=name, password='x', role=role))
+        db.session.add(OfficeSolarDay(date='2026-06-16', kwh=192.9))
+        db.session.commit()
+        ids = [User.query.filter_by(username=n).one().id for n in ('roofer', 'guest')]
+    browser, guest = app.test_client(), app.test_client()
+    for b, uid in zip((browser, guest), ids):
+        with b.session_transaction() as s:
+            s['_user_id'], s['_fresh'] = str(uid), True
+    save = lambda **body: browser.post('/admin/office-roof/save', json=body)
+    assert guest.get('/admin/office-roof').status_code != 200 and guest.post('/admin/office-roof/save', json={'watt': 400}).status_code != 200
+    assert '"proposal"' not in guest.get('/factory3d?site=office').get_data(as_text=True)
+    assert [site.strings.count(n) for n in range(9)] == [0, 19, 19, 12, 12, 16, 0, 7, 0] and site.proposal
+
+    june = browser.get('/admin/office-roof/forecast?month=2026-06').get_json()
+    assert 3900 < june['total']['kwh'][0] < 4900 and june['total']['actual_kwh'] == [192.9]        # FusionSolar: 4533 kWh
+    day = browser.get('/admin/office-roof/forecast?date=2026-06-16').get_json()['day']
+    assert day['actual_kwh'] == [192.9] and 130 < day['kwh'][0] < 220
+    with app.app_context():
+        assert SolarDay.query.count() == 0                                                          # the hall's table
+    base = browser.get('/admin/office-roof/forecast').get_json()
+    assert len(base['snow']) == 1 and base['peak'] == [30.0] and base['days']
+
+    r = save(keys=['A1-1-1', 'A1-1-2'], string=8).get_json()
+    assert r['strings'].count(8) == 2 and r['strings'].count(3) == 10 and r['proposal']
+    assert not save(confirm=True).get_json()['proposal']
+    r = save(field='B2', n=7, rows=1, start=8.3, top=28.4).get_json()
+    assert len(r['modules']) == 86 and r['strings'].count(0) == 1 and r['edited'] == ['B2']
+    rack = next(q for q in r['roofs'] if q['id'] == 'rack_b2')
+    assert max(c[2] for c in rack['corners']) > 15
+    assert '"B2-1-7"' in browser.get('/factory3d?site=office').get_data(as_text=True)               # the 3D map follows
+    assert len(save(field='B2', reset=True).get_json()['modules']) == 85
+    assert save(watt=400).get_json()['module']['watt'] == 400
+    more = browser.get('/admin/office-roof/forecast?month=2026-06').get_json()['total']['kwh'][0]
+    assert abs(more / june['total']['kwh'][0] - 400 / 353) < 0.01
+    for wrong in ({}, {'keys': ['X-1-1'], 'string': 1}, {'keys': ['A1-1-1'], 'string': 9}, {'keys': ['A1-1-1'], 'string': True}, {'watt': 5}, {'watt': 'a'}, {'field': 'B2', 'n': 3},
+                  {'field': 'A1', 'n': 30, 'rows': 1, 'start': 12.1, 'top': 10.35}, {'field': 'Q', 'reset': True}):
+        assert save(**wrong).status_code == 400, wrong
+    assert browser.post('/admin/office-roof/save', json=[1]).status_code == 400
+    assert browser.get('/admin/office-roof').status_code == 200
+
+
+def test_daily_production_is_fetched_once_a_month_back():
+    asked = []
+
+    class Cloud:
+        def month(self, ts):
+            d = datetime.fromtimestamp(ts).date()
+            asked.append(d.isoformat()[:7])
+            return {d.replace(day=k).isoformat(): 1.0 for k in range(1, d.day + 1)}
+    with app.app_context():
+        db.create_all()
+        OfficeSolarDay.query.delete()
+        _office_months.clear()
+        for _ in range(4):
+            _office_days_tick(Cloud())
+        assert len(set(asked)) == 4 and asked == sorted(asked, reverse=True)
+        for _ in range(60):
+            _office_days_tick(Cloud())
+        assert len(asked) == len(set(asked)) and OfficeSolarDay.query.count() > 300
 
 
 def test_size():

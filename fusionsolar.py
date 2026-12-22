@@ -5,6 +5,7 @@ The account is made in FusionSolar > System > Company Management > Northbound Ma
 ponytail: one plant with one inverter and one power meter, which is what the office has."""
 import json
 import urllib.request
+from datetime import date, datetime
 
 BASE = 'https://eu5.fusionsolar.huawei.com/thirdData/'
 INVERTER, METER = 1, 17          # Huawei's devTypeId
@@ -57,6 +58,14 @@ class Client:
             self.devices = {d['devTypeId']: d['id'] for d in self._call('getDevList', stationCodes=self.plant) if d['devTypeId'] in (INVERTER, METER)}
         plant = self._call('getStationRealKpi', stationCodes=self.plant)
         return reading(plant[0]['dataItemMap'] if plant else {}, self._device(INVERTER), self._device(METER))
+
+    def month(self, ts):
+        """{ISO date: kWh made} of the finished days of the month that `ts` (unix s) is in."""
+        if not self.plant:
+            self.plant = self._call('stations', pageNo=1)['list'][0]['plantCode']
+        days = {datetime.fromtimestamp(r['collectTime'] / 1000).date().isoformat(): r['dataItemMap'].get('PVYield')
+                for r in self._call('getKpiStationDay', stationCodes=self.plant, collectTime=int(ts * 1000))}
+        return {d: kwh for d, kwh in days.items() if kwh is not None and d < date.today().isoformat()}
 
 
 def reading(plant, inv, meter):

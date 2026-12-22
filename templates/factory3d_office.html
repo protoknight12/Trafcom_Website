@@ -55,6 +55,7 @@
             <button type="button" class="f3-btn" data-v="back">{{ _('Отзад') }}</button>
             <button type="button" class="f3-btn" data-v="mountains">⛰ {{ _('Слънце и планини') }}</button>
         </div>
+        {% if is_admin %}<a class="f3-btn" style="text-decoration:none" href="{{ url_for('admin_office_roof') }}">☀ Покрив, стрингове и прогноза</a>{% endif %}
     </div>
     {% if is_admin %}<div id="f3-live" class="f3-card">Производство на живо: зареждане...</div>{% endif %}
     <div id="f3-wrap">

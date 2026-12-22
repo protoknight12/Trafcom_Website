@@ -3079,6 +3079,12 @@ class OfficeSolarReading(db.Model):
     data_json = db.Column(db.Text, nullable=False)
 
 
+class OfficeSolarDay(db.Model):
+    """What the office's panels really made on a finished day, from FusionSolar's own daily report (_office_days_tick())."""
+    date = db.Column(db.String(10), primary_key=True)
+    kwh = db.Column(db.Float, nullable=False)
+
+
 class WeatherHour(db.Model):
     """The met.no forecast, one row per forecast time (hourly for ~2.5 days, then 6-hourly), kept up to date by _weather_store() until the hour
     has passed - so a past row is the last forecast made before it. Feeds the expected solar production (_solar_forecast())."""
@@ -10213,9 +10219,17 @@ def factory3d():
     return _hall_page('3d')
 
 
-@lru_cache(maxsize=1)
+_OFFICE_ROOF_KEY = 'settings.office_roof'      # EditableText: the edits of /admin/office-roof as JSON, see solar_site.Site
+
+
 def _office():
-    return solar_site.Site(os.path.join(app.static_folder, 'hall3d', 'office', 'site.json'))
+    """The office with the edits of the roof page."""
+    return _office_site(get_text(_OFFICE_ROOF_KEY, '{}'))
+
+
+@lru_cache(maxsize=4)
+def _office_site(changes):
+    return solar_site.Site(os.path.join(app.static_folder, 'hall3d', 'office', 'site.json'), json.loads(changes))
 
 
 def _sun_site():
@@ -25461,6 +25475,25 @@ def _office_solar_tick(client):
     db.session.commit()
 
 
+_office_months = {}              # 'YYYY-MM' -> the day it was last asked for
+
+
+def _office_days_tick(client):
+    """One month of daily production a call, the newest first, back to the first day of weather.json; a complete month is not asked for again."""
+    today, first = date.today(), date.fromisoformat(_solar_history()['first'])
+    end = today - timedelta(days=1)
+    while end >= first:
+        start, month = max(first, end.replace(day=1)), end.isoformat()[:7]
+        have = OfficeSolarDay.query.filter(OfficeSolarDay.date >= start.isoformat(), OfficeSolarDay.date <= end.isoformat()).count()
+        if have < (end - start).days + 1 and _office_months.get(month) != today:
+            _office_months[month] = today
+            for d, kwh in client.month(datetime.combine(end, datetime.min.time()).timestamp() + 43200).items():
+                db.session.merge(OfficeSolarDay(date=d, kwh=kwh))
+            db.session.commit()
+            return
+        end = end.replace(day=1) - timedelta(days=1)
+
+
 def start_office_solar_poller():
     """Stores a reading every OFFICE_SOLAR_INTERVAL; does nothing without FUSIONSOLAR_USER / FUSIONSOLAR_PASSWORD. Not part of /health:
     a cloud that does not answer is not a fault of the site - the page shows how old its data are."""
@@ -25473,7 +25506,7 @@ def start_office_solar_poller():
 
     def _loop():
         while True:
-            time.sleep(OFFICE_SOLAR_INTERVAL if _poller_run_tick('office_solar', lambda: _office_solar_tick(client)) else OFFICE_SOLAR_PAUSE)
+            time.sleep(OFFICE_SOLAR_INTERVAL if _poller_run_tick('office_solar', lambda: (_office_solar_tick(client), _office_days_tick(client))) else OFFICE_SOLAR_PAUSE)
 
     threading.Thread(target=_loop, daemon=True, name='office-solar-poller').start()
 
@@ -33440,17 +33473,22 @@ SOLAR_PAST_DAYS, SOLAR_NEXT_DAYS = 7, 4
 
 
 def _solar_expected(setup, ts, cloud, temp):
-    """Expected DC watts at unix time ts: {(slope, string): W}. setup = (panels, l, w, blocks), see _solar_setup()."""
+    """Expected DC watts at unix time ts: {(slope, string): W}. setup = (panels, l, w, blocks), see _solar_setup(); the office's is its Site."""
     local = datetime.fromtimestamp(ts)
     sun = _sun_at_local(local)
     if sun['altitude'] <= 0:
         return {}
+    if isinstance(setup, solar_site.Site):
+        return setup.power(sun, local.timetuple().tm_yday, cloud / 100, temp,
+                           solar.sun_open(sun['azimuth'], sun['altitude'] - _horizon_altitude(sun['azimuth'], 'office')))
     return solar.power(setup[0], sun, local.timetuple().tm_yday, cloud / 100, temp,
                        solar.sun_open(sun['azimuth'], sun['altitude'] - _horizon_altitude(sun['azimuth'])), *setup[1:])
 
 
-def _solar_setup(inverters):
+def _solar_setup(inverters, site='hall'):
     """Every module with its place, string and watts (first inverter = back slope, as on both maps), the module size and the plan's `block` shapes."""
+    if site == 'office':
+        return _office()
     panels, size = [], (2.278, 1.134)
     for slope, inv in enumerate(inverters):
         if inv.panel_model:
@@ -33489,6 +33527,11 @@ def _solar_weather(start, end):
 
 def _solar_log(inverters, start, end):
     """{(device id, slot of SOLAR_STEP): (mean PV watts, highest battery %)} of the inverters' minute log."""
+    if inverters == [OFFICE_INVERTER]:           # no battery there
+        slots = {}
+        for r in OfficeSolarReading.query.filter(OfficeSolarReading.ts >= int(start), OfficeSolarReading.ts <= int(end)):
+            slots.setdefault(r.ts // SOLAR_STEP, []).append((json.loads(r.data_json)['power'] or 0) * 1000)
+        return {(OFFICE_INVERTER.id, t): (sum(v) / len(v), 0.0) for t, v in slots.items()}
     slot = SolisReadingLog.ts // SOLAR_STEP
     return {(d, int(t)): (pv or 0.0, soc or 0.0) for d, t, pv, soc in db.session.query(
         SolisReadingLog.device_id, slot, db.func.avg(SolisReadingLog.pv_power), db.func.max(SolisReadingLog.battery_soc)).filter(
@@ -33549,16 +33592,30 @@ def _solar_typical(setup, slopes, month):
     return tuple([round(sum(d[key][i] for d in days) / len(days), 1) for i in range(slopes)] for key in ('kwh', 'clear_kwh'))
 
 
-def _solar_days(start, end, now=None, limit=62):
+OFFICE_INVERTER = ModbusDevice(id=0)             # stands for the office's inverter, which is no ModbusDevice (never saved)
+
+
+def _office_real(day):
+    """Puts FusionSolar's own daily total into a finished day of the office (_solar_day())."""
+    row = db.session.get(OfficeSolarDay, day['date'])
+    return {**day, 'actual_kwh': [round(row.kwh, 1)], 'logged_kwh': day['kwh']} if row else day
+
+
+def _solar_days(start, end, now=None, limit=62, site='hall'):
     """({date: day without its curve}, how many past days are still to be computed) for the local days start..end (dates, end included). Past days come
     from SolarDay; missing ones are computed and stored, the newest first, at most `limit` a call (the Solis poller goes on with the
-    rest). Today and the forecast's days as _solar_forecast() has them, later ones = the month's typical day."""
+    rest). Today and the forecast's days as _solar_forecast() has them, later ones = the month's typical day.
+    The office's days stay in memory, never in SolarDay: every edit of its roof changes them."""
     now = now or time.time()
-    inverters = _solar_inverters()
-    setup, today = _solar_setup(inverters), datetime.fromtimestamp(now).date()
-    if not setup[0]:
+    inverters, office = _solar_inverters(site), site == 'office'
+    setup, today = _solar_setup(inverters, site), datetime.fromtimestamp(now).date()
+    if not office and not setup[0]:
         return {}, 0
-    out = {r.date: json.loads(r.data_json) for r in SolarDay.query.filter(SolarDay.date >= start.isoformat(), SolarDay.date <= min(end, today - timedelta(days=1)).isoformat())}
+    if office:
+        # ponytail: per process, gone at a restart (a year takes ~5 s to redo); a table if that ever hurts
+        out = {k: v for k, v in list(setup.days.items()) if start.isoformat() <= k <= min(end, today - timedelta(days=1)).isoformat()}
+    else:
+        out = {r.date: json.loads(r.data_json) for r in SolarDay.query.filter(SolarDay.date >= start.isoformat(), SolarDay.date <= min(end, today - timedelta(days=1)).isoformat())}
     past = [start + timedelta(days=k) for k in range((min(end, today - timedelta(days=1)) - start).days + 1)]
     missing = [d for d in past if d.isoformat() not in out][::-1]
     for d in missing[:limit]:
@@ -33567,14 +33624,20 @@ def _solar_days(start, end, now=None, limit=62):
         res = _solar_day(setup, inverters, day, _solar_weather(a, b)[1], _solar_log(inverters, a, b), now, None, True)
         res.pop('curve')
         out[res['date']] = res
-        db.session.merge(SolarDay(date=res['date'], data_json=json.dumps(res)))
-    if missing[:limit]:
+        if office:
+            setup.days[res['date']] = res
+        else:
+            db.session.merge(SolarDay(date=res['date'], data_json=json.dumps(res)))
+    if office:
+        real = {r.date: round(r.kwh, 1) for r in OfficeSolarDay.query.filter(OfficeSolarDay.date >= start.isoformat(), OfficeSolarDay.date <= end.isoformat())}
+        out = {k: {**v, 'actual_kwh': [real[k]], 'logged_kwh': v['kwh']} if k in real else v for k, v in out.items()}
+    elif missing[:limit]:
         try:
             db.session.commit()
         except IntegrityError:                   # the poller / another tab stored the same day meanwhile
             db.session.rollback()
     if end >= today:
-        out.update({d['date']: {k: v for k, v in d.items() if k != 'curve'} for d in _solar_forecast(now)['days'] if d['date'] >= today.isoformat()})
+        out.update({d['date']: {k: v for k, v in d.items() if k != 'curve'} for d in _solar_forecast(now, site)['days'] if d['date'] >= today.isoformat()})
     for k in range((end - start).days + 1):
         d = start + timedelta(days=k)
         if d >= today and d.isoformat() not in out:
@@ -33596,7 +33659,9 @@ def _solar_days_tick():
         app.logger.warning('solar: storing the past days failed', exc_info=True)
 
 
-def _solar_inverters():
+def _solar_inverters(site='hall'):
+    if site == 'office':
+        return [OFFICE_INVERTER]
     return ModbusDevice.query.filter_by(device_type='solis_s6').order_by(ModbusDevice.id).limit(2).all()
 
 
@@ -33613,18 +33678,19 @@ def _solar_sum(days):
             'days': len(days), 'logged_days': sum(d['actual_kwh'] is not None for d in days), 'typical_days': sum(d['typical'] for d in days)}
 
 
-def _solar_forecast(now=None):
+def _solar_forecast(now=None, site='hall'):
     """Expected production of the roof (solar.py) from the stored met.no forecast, next to what the inverters really logged.
     {'days': [{date, kwh / clear_kwh / actual_kwh per inverter, cloud, snow, limited, curve [[ts, expected, clear sky, actual] W]}],
      'now': {'<inverter id>-<mppt>': W}, 'snow': [part of the light that reaches the modules, per inverter], 'peak': [kWp]}.
     The days are _solar_day()s; a future day the forecast does not cover whole is left out."""
     now = now or time.time()
-    inverters = _solar_inverters()
-    setup = _solar_setup(inverters)
+    inverters, office = _solar_inverters(site), site == 'office'
+    setup = _solar_setup(inverters, site)
     today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     n = range(len(inverters))
-    out = {'today': today.strftime('%Y-%m-%d'), 'days': [], 'now': {}, 'snow': [1.0 for _ in n], 'peak': [round(sum(p[4] for p in setup[0] if p[0] == i) / 1000, 1) for i in n]}
-    if not setup[0]:
+    out = {'today': today.strftime('%Y-%m-%d'), 'days': [], 'now': {}, 'snow': [1.0 for _ in n], 'peak':
+           [round(len(setup.modules) * setup.data['module']['watt'] / 1000, 1)] if office else [round(sum(p[4] for p in setup[0] if p[0] == i) / 1000, 1) for i in n]}
+    if not office and not setup[0]:
         return out
     first = (today - timedelta(days=SOLAR_PAST_DAYS)).timestamp()
     weather, sky = _solar_weather(first, (today + timedelta(days=SOLAR_NEXT_DAYS + 2)).timestamp())
@@ -33653,7 +33719,7 @@ def _solar_forecast(now=None):
             continue                             # past the forecast's end: the month and year views fill these in
         falls = [(a, min(b.ts if b else a.ts, end.timestamp()) - a.ts) for a, b in zip(weather, weather[1:] + [None]) if day.timestamp() <= a.ts < end.timestamp()]
         res['snow'] = k >= 0 and sum(a.precip * dt / 3600 for a, dt in falls if a.temp <= 1) >= 2         # mm of water = ~2 cm of fresh snow
-        out['days'].append(res)
+        out['days'].append(_office_real(res) if office else res)
 
     s = sky(now, 86400)
     for (slope, string), w in (_solar_expected(setup, now, *s) if s else {}).items():
@@ -33666,7 +33732,7 @@ def _solar_forecast(now=None):
 
 @app.route('/admin/solar-roof/forecast')
 @role_required('admin')
-def admin_solar_roof_forecast():
+def admin_solar_roof_forecast(site='hall'):
     """Expected and real production for the roof page and the 3D map: the last week, today and the days of the forecast (_solar_forecast()), or
     ?date=YYYY-MM-DD one day with its curve, ?month=YYYY-MM its days, ?year=YYYY its months. From the first day of weather.json to the end of next year."""
     now, first = time.time(), date.fromisoformat(_solar_history()['first'])
@@ -33682,26 +33748,103 @@ def admin_solar_roof_forecast():
         elif request.args.get('year'):
             start, end = date(int(request.args['year']), 1, 1), date(int(request.args['year']), 12, 31)
         else:
-            return jsonify({**_solar_forecast(now), 'first': first.isoformat(), 'last': last.isoformat()})
+            return jsonify({**_solar_forecast(now, site), 'first': first.isoformat(), 'last': last.isoformat()})
     except ValueError:
         abort(400)
     if start < first or end > last:
         abort(400)
-    inverters = _solar_inverters()
-    if not inverters or not _solar_setup(inverters)[0]:
+    inverters = _solar_inverters(site)
+    if site == 'hall' and (not inverters or not _solar_setup(inverters)[0]):
         return jsonify({'day': None, 'days': [], 'months': [], 'total': None, 'missing': 0})
     if request.args.get('date'):
-        day = next((d for d in _solar_forecast(now)['days'] if d['date'] == start.isoformat()), None) if abs((start - today).days) <= SOLAR_PAST_DAYS else None
+        day = next((d for d in _solar_forecast(now, site)['days'] if d['date'] == start.isoformat()), None) if abs((start - today).days) <= SOLAR_PAST_DAYS else None
         if not day:
             begin = datetime.combine(start, datetime.min.time())
             a, b = begin.timestamp(), (begin + timedelta(days=1)).timestamp()
-            day = _solar_day(_solar_setup(inverters), inverters, begin, _solar_weather(a, b)[1], _solar_log(inverters, a, b), now, None, start <= today)
+            day = _solar_day(_solar_setup(inverters, site), inverters, begin, _solar_weather(a, b)[1], _solar_log(inverters, a, b), now, None, start <= today)
+            day = _office_real(day) if site == 'office' else day
         return jsonify({'day': day})
-    days, missing = _solar_days(start, end, now, limit=31)
+    days, missing = _solar_days(start, end, now, 366 if site == 'office' else 31, site)
     if request.args.get('month'):
         return jsonify({'days': list(days.values()), 'total': _solar_sum(days.values()), 'missing': missing})
     months = [{'month': f'{start.year}-{m:02d}', **s} for m in range(1, 13) if (s := _solar_sum(d for k, d in days.items() if int(k[5:7]) == m))]
     return jsonify({'months': months, 'total': _solar_sum(days.values()), 'missing': missing})
+
+
+@app.route('/admin/office-roof/forecast')
+@role_required('admin')
+def admin_office_roof_forecast():
+    return admin_solar_roof_forecast('office')
+
+
+def _office_roof():
+    """What the office's roof page draws. The string of a module is admin information, so it is not in Site.page(), which customers get too."""
+    site, changes = _office(), json.loads(get_text(_OFFICE_ROOF_KEY, '{}'))
+    return {**site.page(), 'strings': site.strings, 'proposal': site.proposal, 'edited': sorted(changes.get('fields', {})),
+            'fields': [{k: g[k] for k in ('id', 'roof', 'n', 'rows', 'start', 'top')} for g in site.data['groups']]}
+
+
+@app.route('/admin/office-roof')
+@role_required('admin')
+def admin_office_roof():
+    """Roof plan of the office: its modules by string and by field, with editing, and the expected production."""
+    return render_template('admin_office_roof.html', site=_office_roof(), active_page='admin_solar_roof')
+
+
+@app.route('/admin/office-roof/save', methods=['POST'])
+@role_required('admin')
+def admin_office_roof_save():
+    """One edit, answers with the new _office_roof(): {keys: [module], string: 1..8 or 0 = none} | {confirm: true} (the proposed strings are right) |
+    {field: id, n, rows, start, top} | {field: id, reset: true} | {watt}. Kept in EditableText, over the measured roof in site.json."""
+    def bad(text='Невалидни данни.'):
+        return jsonify({'error': text}), 400
+
+    def number(v, lo, hi):
+        return type(v) in (int, float) and lo <= v <= hi                        # not a bool, not NaN
+
+    data, changes, site = request.get_json(silent=True), json.loads(get_text(_OFFICE_ROOF_KEY, '{}')), _office()
+    if not isinstance(data, dict):
+        return bad()
+    if data.get('confirm') is True or 'keys' in data:
+        now = dict(zip((m['key'] for m in site.modules), site.strings))
+        if 'keys' in data:
+            keys, string = data['keys'], data.get('string')
+            if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in now for k in keys) or type(string) is not int or not 0 <= string <= 8:
+                return bad()
+            now.update(dict.fromkeys(keys, string))
+            what = f"{len(set(keys))} панела към {f'стринг {string}' if string else 'без стринг'}"
+        else:
+            what = 'разпределението по стрингове е потвърдено'
+            changes['confirmed'] = True
+        changes['strings'] = {**changes.get('strings', {}), **now}              # a field made smaller and larger again keeps its strings
+    elif 'field' in data:
+        fields = changes.setdefault('fields', {})
+        if data['field'] not in [g['id'] for g in site.data['groups']]:
+            return bad()
+        if data.get('reset') is True:
+            fields.pop(data['field'], None)
+            what = f"поле {data['field']} е върнато"
+        elif not (type(data.get('n')) is int and type(data.get('rows')) is int and 1 <= data['n'] <= 40 and 1 <= data['rows'] <= 6
+                  and number(data.get('start'), -50, 100) and number(data.get('top'), -50, 100)):
+            return bad()
+        else:
+            fields[data['field']] = {'n': data['n'], 'rows': data['rows'], 'start': round(data['start'], 2), 'top': round(data['top'], 2)}
+            what = f"поле {data['field']}: {data['rows']} x {data['n']} панела"
+    elif 'watt' in data:
+        if not number(data['watt'], 50, 1000):
+            return bad('Мощността на панела е между 50 и 1000 W.')
+        changes['watt'], what = data['watt'], f"{data['watt']} W на панел"
+    else:
+        return bad()
+    raw = json.dumps(changes, ensure_ascii=False, sort_keys=True)
+    try:
+        _office_site(raw)
+    except ValueError:
+        return bad('Панелите излизат извън покрива.')
+    _heatpump_save_setting(_OFFICE_ROOF_KEY, raw)
+    db.session.commit()
+    log_action(f'Покрив на офиса: {what}')
+    return jsonify(_office_roof())
 
 
 @app.route('/admin/solar-roof/assign', methods=['POST'])
