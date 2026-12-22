@@ -12,6 +12,10 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # The production server runs in Europe/Sofia; tests that build a day from a naive local
+      # datetime (test_solar_forecast.py) drift by 2 h on a UTC runner.
+      TZ: Europe/Sofia
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
