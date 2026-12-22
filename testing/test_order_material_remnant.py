@@ -213,6 +213,15 @@ def test_non_sheet_material_never_asks(c, ids):
     assert _produce(c, item, 4) is None
     assert _decide(c, order_id, ids['rods'], [{'action': 'scrap'}]).status_code == 400
     assert _stock(ids['rods']) == pytest.approx(60 - 2)
+    from app import _pending_remnants
+    with flask_app.app_context():
+        assert _pending_remnants([db.session.get(Order, order_id)]) == {}
+    # a bar on a line already produced the old way is refused
+    res = c.post('/admin/production/cut-bars', data={'order_id': order_id, 'material_id': ids['rods'],
+                                                     'counts': json.dumps({f'item:{item}': 1}), 'bar_mm': 6000,
+                                                     'usable_mm': 0, 'scrap_mm': 0})
+    assert res.status_code == 400 and 'без отчет по прътове' in res.get_json()['message']
+    assert _stock(ids['rods']) == pytest.approx(60 - 2)
 
 
 def test_remnant_larger_than_the_sheet_is_refused(c, ids):
