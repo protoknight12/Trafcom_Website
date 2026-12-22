@@ -1417,6 +1417,10 @@ class OrderCutSheet(db.Model):
     sheets (a batch; the item quantities are PER SHEET) - cutting part of a
     batch splits the row. Detail prices are not affected - the plan drives
     reservation, consumption and remnants only.
+    A reported bar of a linear lot ("отчитане по прътове") is a row too:
+    admin_cut_bar() creates it already 'cut', copies=1, no nest, unit_qty =
+    the bar's length in metres. See
+    docs/superpowers/specs/2026-12-22-bar-cutting-report-design.md.
     """
     __table_args__ = (db.UniqueConstraint('order_id', 'material_id', 'seq', name='uq_order_cut_sheet'),)
     id = db.Column(db.Integer, primary_key=True)
@@ -1424,6 +1428,9 @@ class OrderCutSheet(db.Model):
     material_id = db.Column(db.Integer, db.ForeignKey('material_price.id'), nullable=False, index=True)
     seq = db.Column(db.Integer, nullable=False)
     copies = db.Column(db.Integer, nullable=False, default=1, server_default='1')
+    # stock units ONE unit of the row took: NULL = a sheet = 1; a bar = its real length / 1000 (metres), frozen at
+    # the report so "Върни пръта" returns exactly it
+    unit_qty = db.Column(db.Float, nullable=True)
     status = db.Column(db.String(20), nullable=False, default='planned')   # 'planned' | 'cut'
     cut_at = db.Column(db.DateTime, nullable=True)
     cut_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
@@ -1435,6 +1442,10 @@ class OrderCutSheet(db.Model):
     order = db.relationship('Order', backref=db.backref('cut_sheets', cascade='all, delete-orphan', lazy=True))
     material = db.relationship('MaterialPrice')
     cut_by = db.relationship('User')
+
+    @property
+    def unit(self):
+        return self.unit_qty or 1.0
 
 
 class OrderCutSheetItem(db.Model):
@@ -1465,6 +1476,9 @@ class OrderMaterialRemnant(db.Model):
     instead (cut_sheet_id set, sheets = its copies, extra_taken=0 - the sheets
     already left the lot whole); cut_sheet_id NULL = the group-level decision,
     at most one per (order, lot).
+    A bar's decision (is_bar) has returned_json = [{length, material_id}],
+    sheets=1, scrap_count = 1 when nothing usable came back else 0,
+    extra_taken=0 and scrap_mm = the scrapped mm.
     """
     __table_args__ = (db.Index('uq_order_material_remnant_group', 'order_id', 'material_id', unique=True,
                                postgresql_where=db.text('cut_sheet_id IS NULL'),
@@ -1477,16 +1491,22 @@ class OrderMaterialRemnant(db.Model):
     scrap_count = db.Column(db.Integer, nullable=False)
     extra_taken = db.Column(db.Float, nullable=False, default=0.0)
     returned_json = db.Column(db.Text, nullable=False, default='[]')
+    scrap_mm = db.Column(db.Float, nullable=True)
     decided_at = db.Column(db.DateTime, default=datetime.utcnow)
     decided_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
 
     order = db.relationship('Order')
     material = db.relationship('MaterialPrice')
     decided_by = db.relationship('User')
+    cut_sheet = db.relationship('OrderCutSheet')
 
     @property
     def returned(self):
         return json.loads(self.returned_json or '[]')
+
+    @property
+    def is_bar(self):
+        return bool(self.cut_sheet and self.cut_sheet.unit_qty)
 
 
 def _remnant_decisions_returning_to(material_id):
@@ -5978,6 +5998,15 @@ def _material_sheet_area_m2(material):
     return None
 
 
+def _cut_lot_kind(lot):
+    """'sheet' (price unit m2 + a sheet size), 'bar' (a linear type + a bar length) or None (no cutting report)."""
+    if material_price_unit(lot.type) == 'm2':
+        return 'sheet' if _material_sheet_area_m2(lot) else None
+    if material_is_linear(lot.type) and (lot.sheet_length_mm or 0) > 0:
+        return 'bar'
+    return None
+
+
 def _material_available_qty(material):
     """
     How much of `material` is actually available, in the same native unit
@@ -6202,14 +6231,14 @@ def _order_material_needs(order):
     A "материал на клиента" line (own_material) takes nothing from a lot, a
     detail with no material or zero size needs nothing, a component-less
     product has no material. Client-owned lots count like ours.
-    With a cutting plan (OrderCutSheet) every sheet of it counts whole (1 per
-    copy - sheet lots keep stock in sheets) and only a line's pieces on no
+    With a cutting plan (OrderCutSheet) every sheet of it counts whole (its
+    `unit` per copy - 1 for a sheet, a bar's metres) and only a line's pieces on no
     sheet yet still count by area.
     """
     needs, on_sheets = {}, Counter()
     for sheet in (OrderCutSheet.query.filter_by(order_id=order.id).options(db.selectinload(OrderCutSheet.items))
                   if order.id else []):
-        needs[sheet.material_id] = needs.get(sheet.material_id, 0) + sheet.copies
+        needs[sheet.material_id] = needs.get(sheet.material_id, 0) + sheet.copies * sheet.unit
         for it in sheet.items:
             on_sheets[(it.target_type, it.target_id)] += it.quantity * sheet.copies
     for row, detail, qty in _order_production_rows(order):
@@ -6442,8 +6471,8 @@ def _pending_remnants(orders):
 def _order_cut_groups(orders):
     """
     {order_id: [group]} for the production report's "Разкрой по листове": per
-    sheet lot an order cuts from (price unit 'm2' with a sheet size; a line's
-    lot = _row_lot_id()) its lines - key 'item:<id>' / 'component:<id>',
+    lot an order cuts whole units from (`kind` = _cut_lot_kind(): 'sheet' or
+    'bar'; a line's lot = _row_lot_id()) its lines - key 'item:<id>' / 'component:<id>',
     needed, produced, m2 = one piece's bounding box (what
     _detail_material_unit_qty() takes) - and its sheets (OrderCutSheet,
     planned and cut, copies, label = "name x count, ..." per sheet). `blocked` =
@@ -6473,9 +6502,10 @@ def _order_cut_groups(orders):
     result = {}
     for (order_id, lot_id), rows in groups.items():
         lot = lots[lot_id]
-        sheet_m2 = _material_sheet_area_m2(lot)
-        if material_price_unit(lot.type) != 'm2' or not sheet_m2:
+        kind = _cut_lot_kind(lot)
+        if not kind:
             continue
+        sheet_m2 = _material_sheet_area_m2(lot)
         lines = [{'key': '%s:%s' % _row_key(r), 'name': _row_name(r), 'needed': n, 'produced': r.quantity_produced,
                   'm2': _detail_material_unit_qty(d, lot) if d else 0.0} for r, d, n in rows]
         names = {line['key']: line['name'] for line in lines}
@@ -6486,7 +6516,7 @@ def _order_cut_groups(orders):
         elif not sheets and any((r.material_consumed or 0) > PRODUCTION_STOCK_TOLERANCE for r, _, _ in rows):
             blocked = 'Вече е изразходван материал без разкрой.'
         result.setdefault(order_id, []).append({
-            'order_id': order_id, 'material_id': lot_id, 'material_name': format_material_option(lot),
+            'order_id': order_id, 'material_id': lot_id, 'material_name': format_material_option(lot), 'kind': kind,
             'sheet_w': lot.sheet_width_mm, 'sheet_h': lot.sheet_length_mm, 'sheet_m2': sheet_m2,
             'lines': lines, 'blocked': blocked, 'editable': status[order_id] not in ('completed', 'cancelled'),
             'sheets': [{'id': s.id, 'seq': s.seq, 'status': s.status, 'copies': s.copies,
@@ -20257,7 +20287,7 @@ def admin_order_remnant_undo(remnant_id):
         flash('Поръчката е отказана или изтрита.', 'danger')
         return back_to
     decision = _lock_or_404(OrderMaterialRemnant, remnant_id)
-    returned = Counter(s['material_id'] for s in decision.returned)
+    returned = _returned_units(decision)
     lots = {m: _lock_or_404(MaterialPrice, m) for m in sorted({decision.material_id} | set(returned))}
     for lot_id, count in sorted(returned.items()):
         if _remnant_lot_used(lots[lot_id], count):
@@ -20311,7 +20341,7 @@ def admin_cut_plan_save():
         return refuse('Поръчката е приключена, отказана или изтрита.')
     _lock_order_lines(order)
     lot = _lock_or_404(MaterialPrice, material_id)
-    if material_price_unit(lot.type) != 'm2' or not _material_sheet_area_m2(lot):
+    if _cut_lot_kind(lot) != 'sheet':
         return refuse('Разкрой по листове има само за листов материал с въведен размер на листа.')
     group = {'%s:%s' % _row_key(r): (r, n) for r, _, n in _cut_group_rows(order, lot.id)}
     if not group:
@@ -20624,16 +20654,16 @@ def admin_cut_sheet(sheet_id):
     if not parts:
         return refuse(f'Лист {sheet.seq} е празен.')
 
-    lines = []
+    lines, unit = [], sheet.unit
     for (row, detail, qty), share in zip(parts, _cut_sheet_shares(parts, lot)):
         row.quantity_produced += qty * count
         target = _cut_target(row, detail)
         if target:
             _bump_stock(target, qty * count)
-        row.material_consumed = (row.material_consumed or 0) + share * count
+        row.material_consumed = (row.material_consumed or 0) + share * count * unit
         row.consumed_material_id = lot.id
         lines.append(f'{_row_name(row)}: +{qty * count} бр.')
-    _bump_stock(lot, -count, note=f'лист {sheet.seq} от разкроя')
+    _bump_stock(lot, -count * unit, note=f'лист {sheet.seq} от разкроя')
     names = _negative_client_lots({('material', lot.id)}, details=False)
     if names:
         return refuse(f'Отказано: наличността на клиентска партида би станала отрицателна ({", ".join(names)}).')
@@ -20691,7 +20721,7 @@ def admin_uncut_sheet(sheet_id):
     if sheet.status != 'cut':
         return refuse(f'Лист {sheet.seq} не е изрязан.')
     decision = OrderMaterialRemnant.query.filter_by(cut_sheet_id=sheet.id).first()
-    returned = Counter(s['material_id'] for s in decision.returned) if decision else Counter()
+    returned = _returned_units(decision) if decision else Counter()
     lots = {m: _lock_or_404(MaterialPrice, m) for m in sorted({sheet.material_id} | set(returned))}
     lot = lots[sheet.material_id]
     group = {_row_key(r): (r, d) for r, d, _ in _cut_group_rows(order, lot.id)}
@@ -20716,18 +20746,18 @@ def admin_uncut_sheet(sheet_id):
     if decision:
         undone = f', решението за остатъка е отменено ({decision.scrap_count} брак, {len(decision.returned)} върнати парчета)'
         db.session.delete(decision)
-    lines = []
+    lines, unit = [], sheet.unit
     for (row, detail, qty), share in zip(parts, _cut_sheet_shares(parts, lot)):
         pieces = min(qty * sheet.copies, row.quantity_produced)
         row.quantity_produced -= pieces
         target = _cut_target(row, detail)
         if target and pieces:
             _bump_stock(targets[(type(target), target.id)], -pieces)
-        row.material_consumed = (row.material_consumed or 0) - share * sheet.copies
+        row.material_consumed = (row.material_consumed or 0) - share * sheet.copies * unit
         if not row.quantity_produced:
             row.material_consumed, row.consumed_material_id = 0.0, None
         lines.append(f'{_row_name(row)}: -{pieces} бр.')
-    _bump_stock(lot, sheet.copies, note=f'лист {sheet.seq} от разкроя')
+    _bump_stock(lot, sheet.copies * unit, note=f'лист {sheet.seq} от разкроя')
     touched = {('material', m) for m in lots} | {('detail', t_id) for model, t_id in targets if model is Detail}
     names = _negative_client_lots(touched)
     if names:
@@ -21139,8 +21169,17 @@ def admin_order_remove_line(item_id):
     return back
 
 
+def _returned_units(remnant):
+    """{lot id: stock units} an OrderMaterialRemnant put back into stock: a {width, height} sheet = 1, a bar's
+    {length} = its metres."""
+    units = Counter()
+    for s in remnant.returned:
+        units[s['material_id']] += s['length'] / 1000.0 if 'length' in s else 1
+    return units
+
+
 def _remnant_lot_used(lot, count):
-    """True when a sheet-remnant lot can no longer give back the `count` sheets an order's remnant
+    """True when a remnant lot can no longer give back the `count` stock units (_returned_units()) an order's remnant
     decision put in it: its stock is below that, or anything has taken from it since (an order's
     production, a production job, an issued/consume note, another remnant decision on it)."""
     if (lot.stock_quantity or 0) < count - PRODUCTION_STOCK_TOLERANCE:
@@ -21259,7 +21298,7 @@ def admin_delete_order(order_id):
     order.deleted_at = datetime.utcnow()
     order.deleted_by_id = current_user.id
     # every lot / detail / product it moves, locked in one stable order (ids ascending per table)
-    returned = [Counter(s['material_id'] for s in r.returned) for r in remnants]
+    returned = [_returned_units(r) for r in remnants]
     lot_ids = ({r.consumed_material_id for r, _ in rows if r.material_consumed and r.consumed_material_id}
                | {r.material_id for r in remnants} | {m for counts in returned for m in counts})
     lots = {m: _lock_or_404(MaterialPrice, m) for m in sorted(lot_ids)}
