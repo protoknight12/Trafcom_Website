@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fscut
 import hvac
+import solar
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
 from openpyxl import Workbook
 from flask_sqlalchemy import SQLAlchemy
@@ -3066,6 +3067,15 @@ class SolisReadingLog(db.Model):
     __table_args__ = (db.Index('ix_solis_reading_log_device_id_ts', 'device_id', 'ts'),)
 
     device = db.relationship('ModbusDevice', backref='reading_logs')
+
+
+class WeatherHour(db.Model):
+    """The met.no forecast, one row per forecast time (hourly for ~2.5 days, then 6-hourly), kept up to date by _weather_store() until the hour
+    has passed - so a past row is the last forecast made before it. Feeds the expected solar production (_solar_forecast())."""
+    ts = db.Column(db.Integer, primary_key=True, autoincrement=False)      # unix seconds
+    cloud = db.Column(db.Float, nullable=False)                            # %
+    temp = db.Column(db.Float, nullable=False)
+    precip = db.Column(db.Float, nullable=False, default=0.0)              # mm per hour
 
 
 class TemperatureSensor(db.Model):
@@ -25396,7 +25406,7 @@ def start_solis_history_poller(interval=SOLIS_POLLER_INTERVAL):
 
     def _loop():
         while True:
-            _poller_run_tick('solis', lambda: _solis_history_poll_tick())  # one bad tick (inverter/DB hiccup) shouldn't kill the poller
+            _poller_run_tick('solis', lambda: (_solis_history_poll_tick(), _weather_tick()))  # one bad tick (inverter/DB hiccup) shouldn't kill the poller
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name='solis-history-poller').start()
@@ -30525,6 +30535,48 @@ def _hvac_weather_now():
     return _hvac_weather_summary(_hvac_weather['raw']) if _hvac_weather['raw'] else None
 
 
+def _weather_store(raw, now=None):
+    """Upserts the forecast's rows from the current hour on into WeatherHour; -> how many."""
+    start = (now or time.time()) // 3600 * 3600
+    rows = {}
+    for t in raw['properties']['timeseries']:
+        ts, d = calendar.timegm(time.strptime(t['time'], '%Y-%m-%dT%H:%M:%SZ')), t['data']
+        det = d['instant']['details']
+        if ts < start or det.get('cloud_area_fraction') is None or det.get('air_temperature') is None:
+            continue
+        rain = next(((d[k].get('details') or {}).get('precipitation_amount', 0.0) / n for k, n in (('next_1_hours', 1), ('next_6_hours', 6)) if k in d), 0.0)
+        rows[ts] = (det['cloud_area_fraction'], det['air_temperature'], rain)
+    if not rows:
+        return 0
+    have = {r.ts: r for r in WeatherHour.query.filter(WeatherHour.ts >= start)}
+    for ts, r in have.items():
+        if ts not in rows:                       # a 6-hourly time that the newer forecast no longer carries
+            db.session.delete(r)
+    for ts, (cloud, temp, rain) in rows.items():
+        r = have.get(ts)
+        if not r:
+            db.session.add(r := WeatherHour(ts=ts))
+        r.cloud, r.temp, r.precip = cloud, temp, rain
+    db.session.commit()
+    return len(rows)
+
+
+_weather_stored = {'raw': None}
+
+
+def _weather_tick():
+    """From the Solis poller, every minute: refreshes the forecast when due (in its own thread) and stores a new one. Never breaks the inverter log."""
+    try:
+        _hvac_weather_now()
+        raw = _hvac_weather['raw']
+        if raw is not None and raw is not _weather_stored['raw']:
+            _weather_store(raw)
+            _weather_stored['raw'] = raw
+    except Exception:
+        db.session.rollback()
+        app.logger.warning('weather: storing the forecast failed', exc_info=True)
+
+
 def _hvac_sky():
     """Sun or moon on the dashboard's background (owner's request 2026-11-25): day = the sun above the horizon
     (-0.833°, as _sun_rise_set()), with its azimuth/altitude to place it."""
@@ -33298,6 +33350,138 @@ def admin_solar_roof_data():
     }
     return jsonify({'ts': datetime.now().strftime('%H:%M:%S'), 'strings': strings,
                     'inverters': inverter_summaries, 'sun': sun_info})
+
+
+SOLAR_STEP = 1200                # seconds between the points of the expected-production curve
+SOLAR_FULL_SOC = 93              # battery % from which an inverter may hold the panels back (nothing is exported to the grid)
+SOLAR_PAST_DAYS, SOLAR_NEXT_DAYS = 7, 4
+
+
+def _solar_expected(setup, ts, cloud, temp):
+    """Expected DC watts at unix time ts: {(slope, string): W}. setup = (panels, l, w, blocks), see _solar_setup()."""
+    local = datetime.fromtimestamp(ts)
+    sun = _sun_at_local(local)
+    if sun['altitude'] <= 0:
+        return {}
+    return solar.power(setup[0], sun, local.timetuple().tm_yday, cloud / 100, temp,
+                       solar.sun_open(sun['azimuth'], sun['altitude'] - _horizon_altitude(sun['azimuth'])), *setup[1:])
+
+
+def _solar_setup(inverters):
+    """Every module with its place, string and watts (first inverter = back slope, as on both maps), the module size and the plan's `block` shapes."""
+    panels, size = [], (2.278, 1.134)
+    for slope, inv in enumerate(inverters):
+        if inv.panel_model:
+            size = (inv.panel_model.length_mm / 1000, inv.panel_model.width_mm / 1000)
+        watt = inv.panel_model.rated_power_w if inv.panel_model else 575.0
+        panels += [(slope, p.row, p.col, p.string_number or 0, watt)
+                   for p in SolarPanel.query.filter_by(inverter_device_id=inv.id).order_by(SolarPanel.row, SolarPanel.col)]
+    blocks = tuple((s.x, s.x + s.width, s.z, s.z + s.depth, s.elevation or 0.0, (s.elevation or 0.0) + s.height) for s in _hall_shapes() if s.kind == 'block')
+    return tuple(panels), *size, blocks
+
+
+def _solar_forecast(now=None):
+    """Expected production of the roof (solar.py) from the stored met.no forecast, next to what the inverters really logged.
+    {'days': [{date, kwh / clear_kwh / actual_kwh per inverter, cloud, snow, limited, curve [[ts, expected, clear sky, actual] W]}],
+     'now': {'<inverter id>-<mppt>': W}, 'snow': [part of the light that reaches the modules, per inverter], 'peak': [kWp]}.
+    `limited` = minutes when a full battery held the panels back; actual is None where there is no log. A day needs known weather over its
+    whole daylight, except today (the hours before the first stored one take that one's clouds)."""
+    now = now or time.time()
+    inverters = ModbusDevice.query.filter_by(device_type='solis_s6').order_by(ModbusDevice.id).limit(2).all()
+    setup = _solar_setup(inverters)
+    today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    n = range(len(inverters))
+    out = {'today': today.strftime('%Y-%m-%d'), 'days': [], 'now': {}, 'snow': [1.0 for _ in n], 'peak': [round(sum(p[4] for p in setup[0] if p[0] == i) / 1000, 1) for i in n]}
+    first = (today - timedelta(days=SOLAR_PAST_DAYS)).timestamp()
+    weather = WeatherHour.query.filter(WeatherHour.ts >= first - 21600).order_by(WeatherHour.ts).all()
+    if not weather or not setup[0]:
+        return out
+    times = [r.ts for r in weather]
+
+    def sky(ts, nearest=False):
+        """(cloud %, temperature) between the two forecast rows around ts; None in a gap."""
+        i = bisect_right(times, ts)
+        if 0 < i < len(times) and times[i] - times[i - 1] <= 21600:
+            a, b = weather[i - 1], weather[i]
+            f = (ts - a.ts) / (b.ts - a.ts)
+            return a.cloud + (b.cloud - a.cloud) * f, a.temp + (b.temp - a.temp) * f
+        if nearest or (i == len(times) and ts - times[-1] < 3600):
+            r = weather[min(i, len(times) - 1)]
+            return r.cloud, r.temp
+        return None
+
+    slot = SolisReadingLog.ts // SOLAR_STEP
+    log = {(d, int(t)): (pv or 0.0, soc or 0.0) for d, t, pv, soc in db.session.query(
+        SolisReadingLog.device_id, slot, db.func.avg(SolisReadingLog.pv_power), db.func.max(SolisReadingLog.battery_soc)).filter(
+        SolisReadingLog.device_id.in_([i.id for i in inverters]), SolisReadingLog.ts >= int(first), SolisReadingLog.ts <= int(now)).group_by(
+        SolisReadingLog.device_id, slot)}
+
+    def per_inverter(watts):
+        return [sum(w for (s, _), w in watts.items() if s == i) for i in n]
+
+    # snow on the modules: over the last day the frozen panels gave clearly less than they do even under a fully overcast sky
+    seen = []
+    for t in range(int(now - 86400) // SOLAR_STEP, int(now) // SOLAR_STEP):
+        mid = (t + 0.5) * SOLAR_STEP
+        if _sun_at_local(datetime.fromtimestamp(mid))['altitude'] > 10 and sky(mid, True):
+            c, temp = sky(mid, True)
+            seen.append((t, temp, per_inverter(_solar_expected(setup, mid, c, temp)), per_inverter(_solar_expected(setup, mid, 100, temp))))
+    for i in n:
+        rows = [(log[(inverters[i].id, t)][0], temp, e[i], dark[i]) for t, temp, e, dark in seen if (inverters[i].id, t) in log]
+        if len(rows) >= 9 and sum(r[1] for r in rows) / len(rows) < 6 and sum(r[0] for r in rows) < 0.65 * sum(r[3] for r in rows):
+            late = rows[-6:]                     # it may have slid off meanwhile
+            out['snow'][i] = round(min(1.0, max(sum(r[0] for r in part) / max(1.0, sum(r[2] for r in part)) for part in (rows, late))), 2)
+
+    for k in range(-SOLAR_PAST_DAYS, SOLAR_NEXT_DAYS + 1):
+        day, end = today + timedelta(days=k), today + timedelta(days=k + 1)
+        res = {'date': day.strftime('%Y-%m-%d'), 'kwh': [0.0 for _ in n], 'clear_kwh': [0.0 for _ in n], 'actual_kwh': None if k > 0 else [0.0 for _ in n],
+               'limited': 0, 'curve': []}
+        clouds, whole = [], True
+        for t in range(int(day.timestamp()) // SOLAR_STEP, int(end.timestamp()) // SOLAR_STEP):
+            mid = (t + 0.5) * SOLAR_STEP
+            s = sky(mid, k == 0)
+            clear = per_inverter(_solar_expected(setup, mid, 0, s[1] if s else 10))
+            if not any(clear):
+                continue
+            if s is None:
+                whole = False
+                break
+            exp = [w * out['snow'][i] if k >= 0 else w for i, w in enumerate(per_inverter(_solar_expected(setup, mid, *s)))]
+            got = [log.get((inv.id, t)) for inv in inverters] if k <= 0 and mid <= now else []
+            real = sum(g[0] for g in got if g) if any(got) else None
+            for i in n:
+                res['kwh'][i] += exp[i] * SOLAR_STEP / 3.6e6
+                res['clear_kwh'][i] += clear[i] * SOLAR_STEP / 3.6e6
+                if got and got[i]:
+                    res['actual_kwh'][i] += got[i][0] * SOLAR_STEP / 3.6e6
+            if any(g and g[1] >= SOLAR_FULL_SOC and g[0] < 0.6 * exp[i] and exp[i] > 2000 for i, g in enumerate(got)):
+                res['limited'] += SOLAR_STEP // 60
+            clouds.append((s[0], sum(clear), s[1]))
+            res['curve'].append([int(mid), round(sum(exp)), round(sum(clear)), None if real is None else round(real)])
+        if not whole or not res['curve']:
+            continue
+        for key in ('kwh', 'clear_kwh', 'actual_kwh'):
+            res[key] = res[key] and [round(v, 1) for v in res[key]]
+        res['cloud'] = round(sum(c * w for c, w, _ in clouds) / sum(w for _, w, _ in clouds))
+        res['cold'] = sum(t for _, _, t in clouds) / len(clouds) < 6             # lying snow can be the reason too, see `limited`
+        falls = [(a, min(b.ts if b else a.ts, end.timestamp()) - a.ts) for a, b in zip(weather, weather[1:] + [None]) if day.timestamp() <= a.ts < end.timestamp()]
+        res['snow'] = k >= 0 and sum(a.precip * dt / 3600 for a, dt in falls if a.temp <= 1) >= 2         # mm of water = ~2 cm of fresh snow
+        out['days'].append(res)
+
+    s = sky(now, True)
+    for (slope, string), w in _solar_expected(setup, now, *s).items():
+        if string:
+            key = f'{inverters[slope].id}-{(string + 1) // 2}'
+            out['now'][key] = out['now'].get(key, 0.0) + w * out['snow'][slope]
+    out['now'] = {k: round(v) for k, v in out['now'].items()}
+    return out
+
+
+@app.route('/admin/solar-roof/forecast')
+@role_required('admin')
+def admin_solar_roof_forecast():
+    """Expected and real production for the roof page: the last week, today and the days of the forecast (_solar_forecast())."""
+    return jsonify(_solar_forecast())
 
 
 @app.route('/admin/solar-roof/assign', methods=['POST'])

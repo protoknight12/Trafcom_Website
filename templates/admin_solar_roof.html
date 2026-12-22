@@ -211,6 +211,26 @@
         .solar-summary-card .ssc-row span { color: var(--text-main); }
         .solar-summary-card.offline .ssc-power { color: var(--text-muted); }
 
+        /* Expected production (solar.py + the met.no forecast): one button per day, the chosen day's curve under them. */
+        .sf-block { background-color: var(--bg-input); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); padding: 14px 16px; margin-bottom: 20px; --sf-exp: #c98500; --sf-act: #3987e5; }
+        .sf-days { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; }
+        .sf-day { flex: 1 0 104px; text-align: left; padding: 8px 10px; cursor: pointer; color: var(--text-muted); font: inherit; font-size: 0.78rem; line-height: 1.45;
+            background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); }
+        .sf-day b { display: block; color: var(--text-main); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+        .sf-day[aria-pressed="true"] { border-color: var(--accent-primary); box-shadow: inset 0 0 0 1px var(--accent-primary); }
+        .sf-head { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 10px 0 8px; font-size: 0.85rem; color: var(--text-muted); }
+        .sf-head b { color: var(--text-main); font-variant-numeric: tabular-nums; }
+        .sf-note { font-size: 0.82rem; color: var(--text-muted); margin: 6px 0; }
+        .sf-note.warn { color: var(--text-main); border-left: 3px solid var(--accent-primary); padding-left: 10px; }
+        .sf-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.8rem; color: var(--text-muted); }
+        .sf-legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
+        .sf-plot { position: relative; }
+        .sf-plot canvas { width: 100%; height: 240px; display: block; }
+        .sf-tip { position: absolute; top: 6px; display: none; pointer-events: none; z-index: 5; padding: 6px 9px; font-size: 0.78rem; white-space: nowrap;
+            background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); color: var(--text-muted); }
+        .sf-tip b { color: var(--text-main); }
+        .sf-block details { margin-top: 10px; font-size: 0.82rem; color: var(--text-muted); }
+
         .solar-sun-block {
             display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
             background-color: var(--bg-input); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm);
@@ -443,6 +463,28 @@
 
             <div class="solar-summary-grid" id="solarSummaryCards"></div>
 
+            <div class="sf-block" id="sfBlock">
+                <div style="font-weight:700; margin-bottom:8px;">Очаквано производство</div>
+                <div id="sfEmpty" class="sf-note">Зареждане…</div>
+                <div id="sfBody" style="display:none;">
+                    <div class="sf-days" id="sfDays" role="group" aria-label="Ден"></div>
+                    <div id="sfSnow" class="sf-note warn" style="display:none;"></div>
+                    <div class="sf-head" id="sfHead"></div>
+                    <div class="sf-legend">
+                        <span><i style="border-color:var(--sf-exp)"></i>Очаквано</span>
+                        <span><i style="border-color:var(--sf-act)"></i>Реално</span>
+                        <span><i style="border-color:var(--text-muted); border-top-style:dashed"></i>При ясно небе, без сняг</span>
+                    </div>
+                    <div class="sf-plot"><canvas id="sfChart" role="img" aria-label="Очаквана и реална мощност през деня"></canvas><div class="sf-tip" id="sfTip"></div></div>
+                    <div id="sfLimited" class="sf-note" style="display:none;"></div>
+                    <details><summary>Таблица по дни</summary>
+                        <div class="table-responsive"><table class="users-table" data-table-tools="off" id="sfTable"></table></div></details>
+                    <div class="sf-note">Сметката взима мощността и мястото на всеки модул, сенките от планините, шапката и комина, прогнозата за облаците и температурата.
+                        При проверка с реалното производство и действителните облаци през септември един ден се разминава средно с около 23&nbsp;%; грешката на самата прогноза
+                        се добавя към това. Прогноза за времето: MET Norway (CC BY 4.0).</div>
+                </div>
+            </div>
+
             <div class="solar-sun-block">
                 <svg viewBox="0 0 220 220" class="sun-compass" id="sunCompass">
                     <circle cx="110" cy="110" r="100" class="sc-ring"></circle>
@@ -648,6 +690,8 @@
                       '<div class="rt-row">Ток (MPPT' + mppt + ') <span>' + reading.current.toFixed(1) + ' A</span></div>' +
                       '<div class="rt-row">Мощност (MPPT' + mppt + ') <span>' + reading.power + ' W</span></div>'
                     : '<div class="rt-row">Живи данни <span>няма връзка</span></div>';
+                var expected = sfData && sfData.now[invId + '-' + mppt];
+                if (expected != null) html += '<div class="rt-row">Очаквано сега (MPPT' + mppt + ') <span>' + expected + ' W</span></div>';
             } else {
                 html += '<div class="rt-row">Стринг <span>няма</span></div>';
             }
@@ -713,6 +757,7 @@
     });
 
     // --- Live per-string power legend ---
+    var sfData = null;        // admin_solar_roof_forecast(): expected production per day and per MPPT now
     var lastStringData = {};  // "invId-stringNum" -> {voltage, current, power, mppt}
 
     // --- Solar generation analysis (bottom section) - reuses the same
@@ -1022,6 +1067,118 @@
             })
             .catch(function () {});
     }
+    // --- Expected production (admin_solar_roof_forecast) ---
+    var sfDay = null, sfZoom = null, sfMap = null, sfHover = null, sfChart = document.getElementById('sfChart'), sfTip = document.getElementById('sfTip');
+    var SF_WEEK = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+    var SLOPES = [].map.call(document.querySelectorAll('.roof-slope'), function (_, i) { return i ? 'Преден скат' : 'Заден скат'; });
+    function sfSum(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
+    function sfKwh(v) { return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' kWh'; }
+    function sfDate(d) { var p = d.date.split('-'); return SF_WEEK[new Date(+p[0], p[1] - 1, +p[2]).getDay()] + ' ' + p[2] + '.' + p[1]; }
+    function sfClock(t) { return new Date(t * 1000).toLocaleTimeString('bg-BG', {hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Sofia'}).replace(/[^\d:]/g, ''); }
+    function sfPick() { return sfData.days.filter(function (d) { return d.date === sfDay; })[0]; }
+    function sfRender() {
+        var days = sfData.days, now = sfData.today, empty = document.getElementById('sfEmpty');
+        empty.style.display = days.length ? 'none' : '';
+        empty.textContent = 'Още няма прогноза за времето. Появява се няколко минути след пускането на приложението.';
+        document.getElementById('sfBody').style.display = days.length ? '' : 'none';
+        if (!days.length) return;
+        if (!sfPick()) sfDay = (days.filter(function (d) { return d.date === now; })[0] || days[days.length - 1]).date;
+        var box = document.getElementById('sfDays'), left = box.scrollLeft, first = !box.children.length;
+        box.innerHTML = days.map(function (d) {
+            return '<button type="button" class="sf-day" data-date="' + d.date + '" aria-pressed="' + (d.date === sfDay) + '">' + (d.date === now ? 'днес' : sfDate(d)) +
+                '<b>' + sfKwh(sfSum(d.kwh)) + '</b>' + (d.date < now && d.actual_kwh ? 'реално ' + sfKwh(sfSum(d.actual_kwh)) : 'облаци ' + d.cloud + ' %') +
+                (d.snow ? '<br>очаква се сняг' : '') + '</button>';
+        }).join('');
+        box.scrollLeft = left;
+        if (first) box.scrollLeft = box.querySelector('[aria-pressed="true"]').offsetLeft - box.offsetLeft - 8;
+        var snowy = sfData.snow.map(function (v, i) { return v < 1 ? SLOPES[i].toLowerCase() + ' ' + Math.round(v * 100) + ' %' : ''; }).filter(Boolean);
+        var sn = document.getElementById('sfSnow'), lim = document.getElementById('sfLimited');
+        sn.style.display = snowy.length ? '' : 'none';
+        sn.textContent = 'По производството от последното денонощие изглежда, че има сняг върху панелите. Прогнозата е намалена до: ' + snowy.join(', ') +
+            ' от нормалното. Когато снегът падне, сама се връща.';
+        var d = sfPick();
+        document.getElementById('sfHead').innerHTML = '<span>' + (d.date === now ? 'Днес' : sfDate(d)) + ': очаквано <b>' + sfKwh(sfSum(d.kwh)) + '</b></span>' +
+            d.kwh.map(function (v, i) { return '<span>' + SLOPES[i] + ' <b>' + sfKwh(v) + '</b></span>'; }).join('') +
+            (d.actual_kwh ? '<span>' + (d.date === now ? 'Реално досега' : 'Реално') + ' <b>' + sfKwh(sfSum(d.actual_kwh)) + '</b></span>' : '') +
+            '<span>При ясно небе <b>' + sfKwh(sfSum(d.clear_kwh)) + '</b></span>';
+        lim.style.display = d.limited ? '' : 'none';
+        lim.textContent = 'Около ' + (d.limited / 60).toFixed(1) + ' ч реалното е под очакваното при пълна батерия: инверторите ограничават панелите, защото към мрежата не се отдава.' +
+            (d.cold ? ' В студен ден причината може да е и сняг върху панелите.' : '');
+        document.getElementById('sfTable').innerHTML = '<thead><tr><th>Ден</th>' + SLOPES.map(function (n) { return '<th>' + n + '</th>'; }).join('') +
+            '<th>Очаквано</th><th>Реално</th><th>При ясно небе</th><th>Облаци</th></tr></thead><tbody>' + days.map(function (d) {
+                return '<tr><td>' + sfDate(d) + '</td>' + d.kwh.map(function (v) { return '<td>' + sfKwh(v) + '</td>'; }).join('') + '<td>' + sfKwh(sfSum(d.kwh)) + '</td><td>' +
+                    (d.actual_kwh ? sfKwh(sfSum(d.actual_kwh)) : '—') + '</td><td>' + sfKwh(sfSum(d.clear_kwh)) + '</td><td>' + d.cloud + ' %</td></tr>';
+            }).join('') + '</tbody>';
+        sfDraw();
+    }
+    function sfDraw() {
+        var d = sfData && sfPick(), w = sfChart.clientWidth, h = sfChart.clientHeight, k = window.devicePixelRatio || 1;
+        sfMap = null;
+        if (!d || !w) return;
+        sfChart.width = w * k; sfChart.height = h * k;
+        var c = sfChart.getContext('2d'), css = getComputedStyle(document.getElementById('sfBlock')), col = function (n) { return css.getPropertyValue(n).trim(); };
+        c.scale(k, k); c.font = '11px sans-serif';
+        var pts = ChartZoom.clip(d.curve, sfZoom), x0 = 44, x1 = w - 10, y0 = h - 22, y1 = 12;
+        if (pts.length < 2) return;
+        var t0 = sfZoom ? sfZoom[0] : pts[0][0], t1 = sfZoom ? sfZoom[1] : pts[pts.length - 1][0];
+        var top = Math.max.apply(null, d.curve.map(function (p) { return Math.max(p[1], p[2], p[3] || 0); })) / 1000;
+        var step = [0.5, 1, 2, 5, 10, 20, 25, 50].filter(function (s) { return top / s <= 5; })[0] || 100, max = Math.ceil(top / step) * step || 1;
+        var X = function (t) { return x0 + (t - t0) / (t1 - t0) * (x1 - x0); }, Y = function (v) { return y0 - v / 1000 / max * (y0 - y1); };
+        sfMap = {t0: t0, t1: t1, x0: x0, x1: x1};
+        c.fillStyle = col('--text-muted'); c.strokeStyle = col('--border-color'); c.textBaseline = 'middle'; c.textAlign = 'right';
+        for (var v = 0; v <= max + 1e-9; v += step) {
+            c.beginPath(); c.moveTo(x0, Y(v * 1000)); c.lineTo(x1, Y(v * 1000)); c.stroke();
+            c.fillText(v + (v + step > max + 1e-9 ? ' kW' : ''), x0 - 5, Y(v * 1000));
+        }
+        c.textAlign = 'center'; c.textBaseline = 'top';
+        var hours = Math.max(1, Math.ceil((t1 - t0) / 3600 / ((x1 - x0) / 60)));
+        for (var t = Math.ceil(t0 / 3600) * 3600; t <= t1; t += 3600) {
+            if (parseInt(sfClock(t), 10) % hours === 0) c.fillText(sfClock(t), Math.min(x1 - 14, Math.max(x0 + 14, X(t))), y0 + 6);
+        }
+        [[2, '--text-muted', [5, 4], 1], [1, '--sf-exp', [], 2], [3, '--sf-act', [], 2]].forEach(function (s) {
+            var pen = false;
+            c.beginPath(); c.setLineDash(s[2]); c.strokeStyle = col(s[1]); c.lineWidth = s[3]; c.lineJoin = 'round';
+            pts.forEach(function (p) {
+                if (p[s[0]] == null) { pen = false; return; }
+                c[pen ? 'lineTo' : 'moveTo'](X(p[0]), Y(p[s[0]])); pen = true;
+            });
+            c.stroke();
+        });
+        c.setLineDash([]);
+        if (sfHover == null) { sfTip.style.display = 'none'; return; }
+        var p = pts.reduce(function (a, b) { return Math.abs(b[0] - sfHover) < Math.abs(a[0] - sfHover) ? b : a; }), px = X(p[0]);
+        var kw = function (v) { return ' <b>' + (v / 1000).toFixed(1) + ' kW</b>'; };
+        c.lineWidth = 1; c.strokeStyle = col('--text-muted'); c.beginPath(); c.moveTo(px, y1); c.lineTo(px, y0); c.stroke();
+        [[1, '--sf-exp'], [3, '--sf-act']].forEach(function (s) {
+            if (p[s[0]] == null) return;
+            c.beginPath(); c.arc(px, Y(p[s[0]]), 4, 0, 7); c.fillStyle = col(s[1]); c.fill(); c.strokeStyle = col('--bg-input'); c.lineWidth = 2; c.stroke();
+        });
+        sfTip.innerHTML = sfClock(p[0]) + '<br>Очаквано' + kw(p[1]) + (p[3] == null ? '' : '<br>Реално' + kw(p[3])) + '<br>При ясно небе' + kw(p[2]);
+        sfTip.style.display = 'block';
+        sfTip.style.left = '0px';                 // measured unsqueezed
+        var tw = sfTip.offsetWidth;
+        sfTip.style.left = Math.max(0, Math.min(w - tw, px + 14 + tw > w ? px - 14 - tw : px + 14)) + 'px';
+    }
+    var sfHandle = ChartZoom.attach(sfChart, {map: function () { return sfMap; }, onZoom: function (r) { sfZoom = r; sfDraw(); }});
+    document.getElementById('sfDays').addEventListener('click', function (e) {
+        var b = e.target.closest('.sf-day');
+        if (!b) return;
+        sfDay = b.getAttribute('data-date'); sfZoom = null; sfHandle.set(false); sfRender();
+        document.querySelector('.sf-day[data-date="' + sfDay + '"]').focus();
+    });
+    sfChart.addEventListener('pointermove', function (e) {
+        if (!sfMap) return;
+        sfHover = sfMap.t0 + (e.clientX - sfChart.getBoundingClientRect().left - sfMap.x0) / (sfMap.x1 - sfMap.x0) * (sfMap.t1 - sfMap.t0);
+        sfDraw();
+    });
+    sfChart.addEventListener('pointerleave', function () { sfHover = null; sfDraw(); });
+    window.addEventListener('resize', sfDraw);
+    startPoll(function () {
+        return fetch('{{ url_for("admin_solar_roof_forecast") }}').then(function (r) { return r.json(); })
+            .then(function (d) { sfData = d; if (!ChartZoom.busy()) sfRender(); })
+            .catch(function () { if (!sfData) document.getElementById('sfEmpty').textContent = 'Прогнозата не се зареди.'; });
+    }, 300000);
+
     window.roofSunUpdate = updateSunSimulation;
     startPoll(pollStrings, 10000);
     updateMpptBorders();
