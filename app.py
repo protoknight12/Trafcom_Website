@@ -14890,15 +14890,20 @@ def _sheet_remnant_lot(source, width, height, tag=None):
     be created. A source named by compose_material_name() gives a remnant named the same way with the
     piece's size (what migration/data_compose_material_names.py gives existing remnants), else
     "<source name> - остатък". `tag` (a remnant with its own outline, e.g. "П-123 л.2") goes after the suffix, so
-    that remnant is its own lot, never merged with another of the same size."""
+    that remnant is its own lot, never merged with another of the same size.
+    A linear source (прът / тръба / профил): `height` is the leftover's LENGTH in mm and its unit price is that
+    length at source's €/m. The remnant keeps the source's Забележка in its name and lookup key, so a hexagon and
+    a round bar never merge (owner's decision 2026-12-22; existing remnant lots are not renamed)."""
+    linear = material_is_linear(source.type)
     name = source.display_name
     if name == compose_material_name(source):
-        name = compose_material_name(source, sheet_width_mm=width, sheet_length_mm=height, notes=None)
+        name = compose_material_name(source, sheet_width_mm=width, sheet_length_mm=height)
     suffix = f'{REMNANT_SUFFIX} {tag}' if tag else REMNANT_SUFFIX
     lot = _find_or_create_delivery_target(
         'material', f'{name[:MATERIAL_NAME_MAX - len(suffix)]}{suffix}', source.brand, width, height, source.thickness_mm,
-        None if source.owner_client_id else (source.cost_per_m2 or 0) * width * height / 1_000_000,
-        source.key, material_type=source.type, notes=None, owner_client_id=source.owner_client_id,
+        None if source.owner_client_id
+        else (source.cost_per_m2 or 0) * (height / 1000 if linear else width * height / 1_000_000),
+        source.key, material_type=source.type, notes=source.notes, owner_client_id=source.owner_client_id,
         source_material=source)
     if lot and lot.height_mm is None:
         lot.height_mm = source.height_mm
@@ -15195,7 +15200,8 @@ def _order_scrap(order):
     """{lot: scrap} in the lot's native unit (m², м, бр.) for every lot `order` took material from: what its rows
     consumed (material_consumed, whole cut sheets included) plus the sheets a remnant decision wrote off
     (extra_taken), minus the returned remnant sheets, minus what the produced pieces need
-    (_detail_material_unit_qty()). Never below 0."""
+    (_detail_material_unit_qty()). Never below 0. A bar's returned remnant is its length in metres; the entered
+    scrap_mm is display only (the formula already holds it: bar - remnant - pieces)."""
     def native(lot, stock_qty):
         area = _material_sheet_area_m2(lot) if material_price_unit(lot.type) == 'm2' else None
         return stock_qty * area if area else stock_qty
@@ -15206,11 +15212,12 @@ def _order_scrap(order):
         if row.consumed_material_id and row.material_consumed:
             lot = lots.setdefault(row.consumed_material_id, db.session.get(MaterialPrice, row.consumed_material_id))
             taken[lot.id] += native(lot, row.material_consumed)
-            if detail and detail.width and detail.height:
+            if detail and (detail.width or detail.height):   # a turned part may have only a length
                 net[lot.id] += _detail_material_unit_qty(detail, lot) * row.quantity_produced
     for rem in OrderMaterialRemnant.query.filter_by(order_id=order.id):
         lot = lots.setdefault(rem.material_id, rem.material)
-        taken[lot.id] += native(lot, rem.extra_taken) - sum(s['width'] * s['height'] / 1_000_000.0 for s in rem.returned)
+        taken[lot.id] += native(lot, rem.extra_taken) - sum(
+            s['length'] / 1000.0 if 'length' in s else s['width'] * s['height'] / 1_000_000.0 for s in rem.returned)
     return {lots[m]: max(0.0, taken[m] - net[m]) for m in taken if taken[m] - net[m] > 1e-6}
 
 
@@ -20154,7 +20161,8 @@ def admin_production_report():
                         .order_by(Order.created_at.desc()).all()) if current_user.is_admin else []
     decided_remnants = {}
     for r in (OrderMaterialRemnant.query.filter(OrderMaterialRemnant.order_id.in_([o.id for o in orders]))
-              .options(db.joinedload(OrderMaterialRemnant.material)).order_by(OrderMaterialRemnant.id)):
+              .options(db.joinedload(OrderMaterialRemnant.material), db.joinedload(OrderMaterialRemnant.cut_sheet))
+              .order_by(OrderMaterialRemnant.id)):
         decided_remnants.setdefault(r.order_id, []).append(r)
     return render_template('production_report.html', orders=orders, machines=machines, status_labels=STATUS_LABELS,
                            cancelled_orders=cancelled_orders, decided_remnants=decided_remnants,

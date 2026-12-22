@@ -171,3 +171,48 @@ def test_unit_qty_defaults_to_one_and_returned_units(ids):
                                                              {'length': 1374, 'material_id': 9}]))
         assert dict(_returned_units(rem)) == {7: 2, 9: pytest.approx(1.374)}
         assert rem.is_bar is False
+
+
+def test_linear_remnant_lot(ids):
+    from app import _sheet_remnant_lot, stock_document
+    with flask_app.app_context():
+        brass = db.session.get(MaterialPrice, ids['brass'])
+        order = db.session.get(Order, ids['orders']['ORD-B'][0])
+        with stock_document('order', order):
+            rem = _sheet_remnant_lot(brass, brass.sheet_width_mm, 1374)
+            db.session.flush()
+            assert rem.display_name == 'Прът Месинг ⌀14×1374 Шестостен S14 - остатък'
+            assert (rem.notes, rem.type, rem.sheet_width_mm, rem.sheet_length_mm) == ('Шестостен S14', 'rods', 14, 1374)
+            assert rem.cost_per_m2 == pytest.approx(12) and rem.price_per_unit == pytest.approx(12 * 1.374)
+            assert rem.owner_client_id is None and rem.source_material_id == brass.id
+            assert _sheet_remnant_lot(brass, brass.sheet_width_mm, 1374) is rem      # same length -> same lot
+            rnd = _sheet_remnant_lot(db.session.get(MaterialPrice, ids['round']), 14, 1374)
+            db.session.flush()
+            assert rnd.id != rem.id and rnd.notes is None                             # hex and round never merge
+            client = _sheet_remnant_lot(db.session.get(MaterialPrice, ids['brass_c']), 14, 500)
+            db.session.flush()
+            assert client.owner_client_id == ids['owner'] and (client.cost_per_m2 or 0) == 0
+            db.session.rollback()
+
+
+def test_order_scrap_with_length_returns(ids):
+    from app import _order_scrap
+    with flask_app.app_context():
+        order_id, (bolt_item, bush_item) = ids['orders']['ORD-B']
+        brass = db.session.get(MaterialPrice, ids['brass'])
+        for item_id, n, consumed in ((bolt_item, 60, 2.4), (bush_item, 5, 0.6)):
+            item = db.session.get(OrderItem, item_id)
+            item.quantity_produced, item.material_consumed, item.consumed_material_id = n, consumed, brass.id
+        rem_lot = MaterialPrice(key='rem', display_name='x - остатък', type='rods', sheet_width_mm=14,
+                                sheet_length_mm=300, cost_per_m2=12, stock_quantity=0.3)
+        db.session.add(rem_lot)
+        db.session.flush()
+        db.session.add(OrderMaterialRemnant(order_id=order_id, material_id=brass.id, sheets=1, scrap_count=0,
+                                            extra_taken=0.0, scrap_mm=60,
+                                            returned_json=json.dumps([{'length': 300, 'material_id': rem_lot.id}])))
+        db.session.flush()
+        scrap = _order_scrap(db.session.get(Order, order_id))
+        assert scrap == {brass: pytest.approx(3.0 - 0.3 - (60 * 0.039 + 5 * 0.06))}
+        db.session.get(Detail, ids['bolt']).width = 0                       # a turned part: only a length
+        assert _order_scrap(db.session.get(Order, order_id))[brass] == pytest.approx(3.0 - 0.3 - 2.64)
+        db.session.rollback()
