@@ -200,7 +200,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { loadGltf, loadModels, buildMachine, buildAccessory, buildEquipment, buildFixture, makeTextures } from "{{ url_for('static', filename='js/hall_models.js') }}";
 import { terrain } from "{{ url_for('static', filename='js/hall_terrain.js') }}";
-import { RISE, HALL_AZ, sunVector, slopeGroup, modulePos, roofCasters, panelShade, hm, drawSunYear as drawYear, pickSunYear } from "{{ url_for('static', filename='js/sun_shade.js') }}";
+import { RISE, HALL_AZ, sunVector, slopeGroup, modulePos, roofCasters, panelShade, plannedPanels, hm, drawSunYear as drawYear, pickSunYear } from "{{ url_for('static', filename='js/sun_shade.js') }}";
 
 const CAT = { laser: [0xe07a2f, "{{ _('Лазер') }}"], mill: [0x3b82f6, "{{ _('Фрезов център') }}"], lathe: [0x14b8a6, "{{ _('Струг') }}"],
               press: [0xa855f7, "{{ _('Абкант') }}"], util: [0x94a3b8, "{{ _('Друго') }}"] };
@@ -476,12 +476,13 @@ LAYER.roof = roof; scene.add(roof);
 // solar modules (SolarPanel rows from /admin/solar-roof): one slope per Solis inverter, row 1 nearest the ridge.
 // Which inverter sits on which slope is not stored anywhere - first inverter = back slope, second = front.
 const solar = new THREE.Group();
-const SOLARMESH = [];
+const SOLARMESH = [], PLANMESH = [];                           // PLANMESH = the planned modules (admins): drawn, but no string, shade or production
 {
     const L = SOLAR.l, PWID = SOLAR.w, G = 0.06;
     const geo = new THREE.BoxGeometry(L - G, 0.06, PWID - G);
     const frame = new THREE.MeshStandardMaterial({ color: 0xcfd6de });
     const cells = new THREE.MeshStandardMaterial({ color: 0x14285a, metalness: 0.3, roughness: 0.35 });
+    const planned = new THREE.MeshStandardMaterial({ color: 0x22c55e, transparent: true, opacity: 0.6, roughness: 0.6 });
     SOLAR.slopes.slice(0, 2).forEach((panels, i) => {
         const slope = slopeGroup(i, DIM);
         panels.forEach(([row, col], pi) => {
@@ -493,6 +494,12 @@ const SOLARMESH = [];
             m.userData.item = { solarPanel: true, slope: i, row, col, string: ((SOLAR.strings || [])[i] || [])[pi] ?? null }; m.userData.group = m;
             m.userData.shade = []; SOLARMESH.push(m); pickables.push(m);
             slope.add(f, m);
+        });
+        if (IS_ADMIN && SOLAR.slopes.length > 1) plannedPanels(L)[i].forEach(([row, x, string]) => {
+            const m = new THREE.Mesh(geo, planned);
+            m.position.copy(modulePos(i, row, 0, DIM, x));
+            m.userData.item = { solarPanel: true, planned: true, slope: i, row, string }; m.userData.group = m;
+            PLANMESH.push(m); pickables.push(m); slope.add(m);
         });
         solar.add(slope);
     });
@@ -818,6 +825,10 @@ function updateSolarCard() {
     if (IS_ADMIN) {
         const l = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.checked = byString; c.onchange = () => { byString = c.checked; updateSolarCard(); };
         l.className = 'sl'; l.style.display = 'block'; l.append(c, " {{ _('Оцвети панелите по стринг') }}"); now.append(l);
+        if (PLANMESH.length) {
+            const p = document.createElement('label'), b = document.createElement('input'); b.type = 'checkbox'; b.checked = PLANMESH[0].visible; b.onchange = () => PLANMESH.forEach(m => m.visible = b.checked);
+            p.className = 'sl'; p.style.display = 'block'; p.append(b, " {{ _('Бъдещи панели (зелените)') }}: " + PLANMESH.length); now.append(p);
+        }
     }
 }
 function pollSolar() {                                   // live string / inverter production (admin); runs while the solar layer or the DC cables are shown
@@ -1003,6 +1014,11 @@ renderer.domElement.addEventListener('pointerup', e => {
     const add = (tag, text, style) => { const e = document.createElement(tag); e.textContent = text; if (style) e.style.cssText = style; info.append(e); return e; };
     if (m.solarPanel) {                              // one solar module
         const inv = (SOLAR.inv || [])[m.slope] || {}, r = SUN && irradiance(SUN.az, SUN.alt, FACING[m.slope], TILT_DEG);
+        if (m.planned) {
+            add('b', "{{ _('Бъдещ соларен панел') }}"); add('div', (inv.name || '') + ' · ' + "{{ _('ред') }}" + ' ' + m.row + ' · ' + "{{ _('Стринг') }} " + m.string + (inv.watt ? ' · ' + inv.watt + ' W' : ''), 'font-size:0.85rem');
+            info.style.display = 'block';
+            return;
+        }
         add('b', "{{ _('Соларен панел') }}"); add('div', (inv.name || '') + ' · ' + "{{ _('ред') }}" + ' ' + m.row + ', ' + "{{ _('колона') }}" + ' ' + m.col, 'font-size:0.85rem');
         if (inv.model) add('div', inv.model + (inv.watt ? ' · ' + inv.watt + ' W' : '') + ' · ' + (SOLAR.l * 1000).toFixed(0) + '×' + (SOLAR.w * 1000).toFixed(0) + ' mm', 'font-size:0.85rem');
         if (IS_ADMIN) { const l = SOLAR_LIVE && SOLAR_LIVE.strings && SOLAR_LIVE.strings[inv.id + '-' + m.string];

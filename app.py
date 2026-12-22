@@ -33407,7 +33407,8 @@ def admin_solar_roof():
             .order_by(SolarPanel.row, SolarPanel.col).all()
     model = next((i.panel_model for i in reversed(inverters) if i.panel_model), None)
     roof = {'l': model.length_mm / 1000 if model else 2.278, 'w': model.width_mm / 1000 if model else 1.134,       # for static/js/sun_shade.js
-            'blocks': [[s.x, s.z, s.width, s.depth, s.elevation or 0, s.height] for s in _hall_shapes() if s.kind == 'block']}
+            'watts': [i.panel_model.rated_power_w if i.panel_model else 575 for i in inverters],
+            'blocks':[[s.x, s.z, s.width, s.depth, s.elevation or 0, s.height] for s in _hall_shapes() if s.kind == 'block']}
     return render_template('admin_solar_roof.html', inverters=inverters, panels_by_inverter=panels_by_inverter, roof=roof,
                            site_lat=SITE_LATITUDE, site_lon=SITE_LONGITUDE, active_page='admin_solar_roof')
 

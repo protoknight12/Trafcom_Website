@@ -2907,3 +2907,12 @@ msgstr "Preliminary model: heights, tilts and panel power are approximate."
 
 msgid "3D моделът не се зареди. Презаредете страницата."
 msgstr "The 3D model did not load. Reload the page."
+
+#: templates/factory3d.html
+msgid "Бъдещи панели (зелените)"
+msgstr "Planned panels (green)"
+
+#: templates/factory3d.html
+msgid "Бъдещ соларен панел"
+msgstr "Planned solar panel"
+

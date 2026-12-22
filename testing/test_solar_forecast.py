@@ -6,6 +6,8 @@ forecast (WeatherHour) and /admin/solar-roof/forecast (expected next to the inve
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 from datetime import date, datetime, timedelta
 
@@ -40,6 +42,33 @@ def test_geometry_is_the_same_as_in_the_maps():
     assert solar.CAP[:2] == (x, x + depth)
     cx, = nums(r'chimney\.position\.set\(([\d.]+)')
     assert abs(sum(solar.CHIMNEY[:2]) / 2 - cx) < 0.01
+
+
+def test_planned_modules_lie_on_the_roof_clear_of_the_mounted_ones():
+    """plannedPanels() of sun_shade.js: 10 + 24, inside the gables, over no mounted module, the cap or the chimney; the future strings add up."""
+    if not shutil.which('node'):
+        pytest.skip('node is not installed')
+    js = open(os.path.join(app.static_folder, 'js', 'sun_shade.js'), encoding='utf-8').read()
+    code = ''.join(re.search(r'export (function %s\(.*?\n\})' % f, js, re.S).group(1) + '\n' for f in ('plannedPanels', 'solarX'))
+    plan, rewired = json.loads(subprocess.run(['node', '-e', code + re.search(r'export (const REWIRED = .*)', js).group(1) + '\nconsole.log(JSON.stringify([plannedPanels(2.278), REWIRED]))'],
+                                              capture_output=True, text=True, check=True).stdout)
+    assert [len(p) for p in plan] == [10, 24]
+    L = 2.278
+    strings = [{1: 14, 2: 14, 3: 14, 4: 14, 5: 15, 6: 15}, {1: 15, 2: 15, 3: 15, 4: 15, 5: 15, 7: 11}]       # as wired on 2026-12-22
+    for s in (0, 1):
+        cols = lambda r: range(1, 18 + (r == 5))
+        taken = {r: [solar.solar_x(s == 0, r, c, L) for c in cols(r)] for r in range(1, 6)}
+        for r, x, n in plan[s]:
+            assert 0.3 <= x and x + L <= solar.W - 0.3
+            assert all(abs(x - t) > L - 0.01 for t in taken[r]), (s, r, x)
+            assert s == 1 or x + L < solar.CHIMNEY[0] or x > solar.CAP[1]
+            taken[r].append(x)
+            strings[s][n] = strings[s].get(n, 0) + 1
+        for r, c, n in rewired[s]:
+            assert c in cols(r)
+            strings[s][{0: 5, 1: 7}[s]] -= 1
+            strings[s][n] += 1
+    assert strings == [{n: 16 for n in range(1, 7)}, {1: 15, 2: 15, 3: 15, 4: 15, 5: 15, 6: 15, 7: 10, 8: 10}]
 
 
 def test_power_physics():

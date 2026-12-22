@@ -2948,3 +2948,12 @@ msgstr "Vorläufiges Modell: Höhen, Neigungen und Modulleistung sind Näherungs
 
 msgid "3D моделът не се зареди. Презаредете страницата."
 msgstr "Das 3D-Modell wurde nicht geladen. Laden Sie die Seite neu."
+
+#: templates/factory3d.html
+msgid "Бъдещи панели (зелените)"
+msgstr "Geplante Module (grün)"
+
+#: templates/factory3d.html
+msgid "Бъдещ соларен панел"
+msgstr "Geplantes Solarmodul"
+
