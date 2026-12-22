@@ -390,6 +390,27 @@ def test_old_way_without_bars_is_unchanged_and_then_refuses_a_bar(c, ids):
     assert res.status_code == 400 and 'без отчет по прътове' in res.get_json()['message']
 
 
+def test_sheet_remnant_decision_on_another_lot_does_not_block_bars(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    with flask_app.app_context():
+        plate = OrderItem(order_id=order_id, detail_id=ids['plate'], quantity_ordered=5, unit_price=1.0)
+        db.session.add(plate)
+        db.session.commit()
+        plate_item = plate.id
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60}).status_code == 200
+    res = c.post('/admin/production', data={'target_type': 'item', 'target_id': plate_item, 'produced_qty': '5'})
+    assert res.get_json()['remnant_prompt']['material_id'] == ids['sheet']
+    res = c.post('/admin/production/remnants', data={'order_id': order_id, 'material_id': ids['sheet'],
+                                                     'sheets': json.dumps([{'action': 'scrap'}])})
+    assert res.status_code == 200 and _stock(ids['sheet']) == pytest.approx(9)
+    with flask_app.app_context():     # the group-level decision is really there
+        assert OrderMaterialRemnant.query.filter_by(order_id=order_id, material_id=ids['sheet'], cut_sheet_id=None).count() == 1
+    res = _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60})
+    assert res.status_code == 200, res.get_json()
+    assert _stock(ids['brass']) == pytest.approx(21 - 6) and _get(OrderItem, bolt_item).quantity_produced == 120
+    _ledger_ok(ids['brass'])
+
+
 def test_order_delete_gives_bars_and_remnants_back(c, ids):
     order_id, (bolt_item, _) = ids['orders']['ORD-B']
     _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374, scrap_mm=250)

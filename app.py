@@ -20868,10 +20868,6 @@ def admin_cut_bar():
         return refuse('Отчитане по прътове има само за прът, тръба или профил с въведена дължина.')
     if bar_mm > lot.sheet_length_mm + 1e-6:
         return refuse(f'Прътът не може да е по-дълъг от пръта на партидата ({num3(lot.sheet_length_mm)} мм).')
-    for item in order.items:
-        refusal = _decided_lot_refusal(order, item)
-        if refusal:
-            return refuse(refusal)
     group = {'%s:%s' % _row_key(r): (r, d, n) for r, d, n in _cut_group_rows(order, lot.id)}
     if not group:
         return refuse('Поръчката няма редове от този материал.')
