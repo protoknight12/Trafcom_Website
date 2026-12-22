@@ -980,6 +980,11 @@
         e.preventDefault();
         const save = document.getElementById('cutBarSave');
         if (save.disabled) return;   // a second submit would record a second bar
+        // a mistyped number reads as '' (the server takes it for 0) - refuse instead of recording a wrong bar
+        if (Array.from(this.querySelectorAll('input')).some(function (i) { return i.validity.badInput; })) {
+            cutBarError('Невалидно число в някое поле.');
+            return;
+        }
         const counts = {};
         document.querySelectorAll('#cutBarLines input[data-key]').forEach(function (input) {
             const v = Number(input.value || 0);

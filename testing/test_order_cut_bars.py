@@ -440,6 +440,8 @@ def test_cut_groups_describe_bars_and_the_report_renders(c, ids):
         [sg] = _order_cut_groups([db.session.get(Order, s_order)])[s_order]
         assert sg['kind'] == 'sheet' and sg['sheet_m2'] == pytest.approx(2.0)
     page = c.get('/admin/production').get_data(as_text=True)
-    assert 'Прътове (' in page and 'Прътове: 1 отчетен' in page and 'cutBarDialog' in page
+    assert 'Прътове (' in page and 'Прътове: 1 отчетен' in page
+    whole_card = page.split(f'id="order-{order_id}"')[1].split('</section>')[0]
+    assert 'openCutBars(' in whole_card and 'Разкрой по листове (' not in whole_card
     card = page.split(f'id="order-{order_id}"')[1].split('class="cut-plan"')[0]
     assert 'Промени' not in card
