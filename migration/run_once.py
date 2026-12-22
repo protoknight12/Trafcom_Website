@@ -52,6 +52,7 @@ ONCE = (
     'data_tech_fsm_defaults',         # owner, 2026-11-25: trees from an .lxds made full with CypCut's defaults (ticks, TimeStay ...)
     'data_backfill_stock_movements',  # owner's decision 2026-12-14: the stock ledger - one row per movement of every existing document, a `data` row for what no document explains
     'data_scrap_client_cleanup',      # owner's decision 2026-12-14: the fake client БРАК (id 5) - transfers reversed, lot 136 scrapped with its kept piece, the client removed
+    'data_machine_web_specs',         # owner, 2026-12-22: web specs on the Hurco / Twin 42 / Robodrill cards, the hall's Robodrill linked to its card
 )
 
 

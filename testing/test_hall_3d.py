@@ -442,6 +442,13 @@ def test_sun_endpoint_and_solar_strings_admin_only(admin_client):
     d = admin_client.get('/api/hall/sun').get_json()
     assert len(d['day']) == 145 and -90 <= d['now']['alt'] <= 90 and 0 <= d['now']['az'] <= 360
     assert max(x['alt'] for x in d['day']) > 0 > min(x['alt'] for x in d['day'])          # the sun rises and sets over the day
+    w = admin_client.get('/api/hall/sun?date=2026-12-22').get_json()                      # any day; a bad date = today
+    assert w['date'] == '2026-12-22' and len(w['lit']) == 1 and all('hz' in x for x in w['day'])
+    assert admin_client.get('/api/hall/sun?date=9999-99-99').get_json()['date'] == d['date'] == admin_client.get('/api/hall/sun?date=9999-12-31').get_json()['date']
+    assert len(admin_client.get('/api/hall/sun/year').get_json()['weeks']) == 53
+    page = admin_client.get('/admin/solar-roof').get_data(as_text=True)                   # the roof page shades with the same module and shapes
+    assert 'js/sun_shade.js' in page and 'js/sun_shade.js' in admin_client.get('/factory3d').get_data(as_text=True)
+    assert '"blocks": [' in page and 'id="rsYear"' in page
 
     def solar_of(client):
         page = client.get('/factory3d').get_data(as_text=True)

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-21 11:11+0200\n"
+"POT-Creation-Date: 2026-12-22 10:11+0200\n"
 "PO-Revision-Date: 2026-09-02 12:54+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -26,65 +26,65 @@ msgstr "The EIK/UIC must be exactly 9 digits."
 msgid "Невалиден имейл адрес."
 msgstr "Invalid email address."
 
-#: app.py:5749
+#: app.py:5775
 msgid "Нямате достъп до това приложение."
 msgstr "You do not have access to this application."
 
-#: app.py:7766 app.py:11838
+#: app.py:7801 app.py:11888
 msgid "Моля въведете име на пресет."
 msgstr "Please enter a preset name."
 
-#: app.py:7770 app.py:11842
+#: app.py:7805 app.py:11892
 msgid "Невалидни настройки."
 msgstr "Invalid settings."
 
-#: app.py:7787 app.py:11858
+#: app.py:7822 app.py:11908
 msgid "Нямате достъп."
 msgstr "You do not have access."
 
-#: app.py:12026 app.py:12058 app.py:12073
+#: app.py:12076 app.py:12108 app.py:12123
 msgid "Твърде много грешни кодове. Опитайте отново след 15 минути."
 msgstr "Too many incorrect codes. Please try again in 15 minutes."
 
-#: app.py:12038
+#: app.py:12088
 msgid "Невалидно потребителско име или парола."
 msgstr "Invalid username or password."
 
-#: app.py:12054
+#: app.py:12104
 msgid "Времето за въвеждане на кода изтече. Влезте отново."
 msgstr "The time to enter the code has expired. Please sign in again."
 
-#: app.py:12075
+#: app.py:12125
 msgid "Невалиден код."
 msgstr "Invalid code."
 
-#: app.py:12101
+#: app.py:12151
 msgid ""
 "Ако имейлът съществува в системата, изпратихме връзка за възстановяване "
 "на паролата."
 msgstr "If that email exists in our system, we have sent a password reset link."
 
-#: app.py:12114
+#: app.py:12164
 msgid "Връзката за възстановяване е изтекла. Заявете нова."
 msgstr "The reset link has expired. Please request a new one."
 
-#: app.py:12117 app.py:12124
+#: app.py:12167 app.py:12174
 msgid "Невалидна връзка за възстановяване."
 msgstr "Invalid reset link."
 
-#: app.py:12132 app.py:12172 app.py:12322
+#: app.py:12182 app.py:12222 app.py:12372
 msgid "Паролата трябва да бъде поне 8 символа."
 msgstr "The password must be at least 8 characters."
 
-#: app.py:12135 app.py:12325 templates/reset_password.html:42
+#: app.py:12185 app.py:12375 templates/reset_password.html:42
 msgid "Паролите не съвпадат."
 msgstr "The passwords do not match."
 
-#: app.py:12139
+#: app.py:12189
 msgid "Паролата е сменена успешно. Влезте с новата парола."
 msgstr "Password changed successfully. Please log in with your new password."
 
-#: app.py:12152
+#: app.py:12202
 msgid ""
 "Сайтът е в момента на техническа поддръжка. Регистрацията на нови профили"
 " е временно спряна."
@@ -92,31 +92,31 @@ msgstr ""
 "The site is currently under maintenance. New account registration is "
 "temporarily disabled."
 
-#: app.py:12165 app.py:12297
+#: app.py:12215 app.py:12347
 msgid "Имейл е задължителен."
 msgstr "Email is required."
 
-#: app.py:12191
+#: app.py:12241
 msgid "Това потребителско име или имейл вече съществува."
 msgstr "This username or email already exists."
 
-#: app.py:12195
+#: app.py:12245
 msgid "Регистрацията е успешна! Проверете имейла си, за да потвърдите адреса."
 msgstr "Registration successful. Check your email to confirm your address."
 
-#: app.py:12206
+#: app.py:12256
 msgid "Връзката за потвърждение е изтекла. Заявете нова от профила си."
 msgstr "The confirmation link has expired. Request a new one from your account."
 
-#: app.py:12209 app.py:12215
+#: app.py:12259 app.py:12265
 msgid "Невалидна връзка за потвърждение."
 msgstr "Invalid confirmation link."
 
-#: app.py:12220
+#: app.py:12270
 msgid "Имейлът е потвърден успешно."
 msgstr "Email confirmed successfully."
 
-#: app.py:12275
+#: app.py:12325
 msgid ""
 "Името може да съдържа само букви от една азбука (кирилица или латиница), "
 "интервал, тире и апостроф."
@@ -124,63 +124,63 @@ msgstr ""
 "A name may contain only letters of one alphabet (Cyrillic or Latin), "
 "spaces, hyphens and apostrophes."
 
-#: app.py:12280
+#: app.py:12330
 msgid "Това име вече се използва от друг потребител."
 msgstr "This name is already used by another user."
 
-#: app.py:12284
+#: app.py:12334
 msgid "Името е обновено."
 msgstr "Your name has been updated."
 
-#: app.py:12293 app.py:12317 app.py:12385 app.py:12528
+#: app.py:12343 app.py:12367 app.py:12435 app.py:12578
 msgid "Грешна парола."
 msgstr "Incorrect password."
 
-#: app.py:12305
+#: app.py:12355
 msgid "Този имейл вече се използва от друг акаунт."
 msgstr "This email is already used by another account."
 
-#: app.py:12308
+#: app.py:12358
 msgid "Имейлът е обновен. Изпратихме връзка за потвърждение на новия адрес."
 msgstr "Email updated. We sent a confirmation link to the new address."
 
-#: app.py:12330
+#: app.py:12380
 msgid "Паролата е сменена успешно."
 msgstr "Password changed successfully."
 
-#: app.py:12339
+#: app.py:12389
 msgid "Имейлът вече е потвърден."
 msgstr "The email is already confirmed."
 
-#: app.py:12342
+#: app.py:12392
 msgid "Нямате зададен имейл."
 msgstr "You have not set an email."
 
-#: app.py:12345
+#: app.py:12395
 msgid "Изпратихме нова връзка за потвърждение."
 msgstr "We sent a new confirmation link."
 
-#: app.py:12353
+#: app.py:12403
 msgid "Двуфакторното удостоверяване вече е активирано."
 msgstr "Two-factor authentication is already enabled."
 
-#: app.py:12362
+#: app.py:12412
 msgid "Невалиден код. Опитайте отново."
 msgstr "Invalid code. Please try again."
 
-#: app.py:12367
+#: app.py:12417
 msgid "Двуфакторното удостоверяване е активирано."
 msgstr "Two-factor authentication has been enabled."
 
-#: app.py:12390
+#: app.py:12440
 msgid "Двуфакторното удостоверяване е изключено."
 msgstr "Two-factor authentication has been disabled."
 
-#: app.py:12531
+#: app.py:12581
 msgid "Не можете да изтриете единствения администратор."
 msgstr "You cannot delete the only administrator."
 
-#: app.py:12537
+#: app.py:12587
 #, python-format
 msgid ""
 "Профилът има свързани записи (%(what)s) и не може да бъде изтрит. "
@@ -189,58 +189,58 @@ msgstr ""
 "The account has linked records (%(what)s) and cannot be deleted. Please "
 "contact an administrator."
 
-#: app.py:12555
+#: app.py:12605
 msgid "Моля, изберете файл за качване."
 msgstr "Please select a file to upload."
 
-#: app.py:12559
+#: app.py:12609
 msgid "Невалиден формат! Системата приема само .dxf файлове."
 msgstr "Invalid format. The system only accepts .dxf files."
 
-#: app.py:12580
+#: app.py:12630
 #, python-format
 msgid "Файлът \"%(filename)s\" беше качен и обработен успешно!"
 msgstr "File \"%(filename)s\" was uploaded and processed successfully."
 
-#: app.py:12585
+#: app.py:12635
 #, python-format
 msgid "Критична грешка при обработка/запис: %(error)s"
 msgstr "Critical error during processing/saving: %(error)s"
 
-#: app.py:17518
+#: app.py:17569
 msgid "Моля изберете файл."
 msgstr "Please select a file."
 
-#: app.py:17545
+#: app.py:17596
 msgid "Файлът беше качен успешно."
 msgstr "The file was uploaded successfully."
 
-#: app.py:19563
+#: app.py:19614
 msgid "Няма избран файл."
 msgstr "No file selected."
 
-#: app.py:19566
+#: app.py:19617
 msgid "Приемат се само PDF файлове."
 msgstr "Only PDF files are accepted."
 
-#: app.py:19659
+#: app.py:19710
 msgid "Моля въведете име на клиент."
 msgstr "Please enter a client name."
 
-#: app.py:19670 templates/order_create.html:856
+#: app.py:19721 templates/order_create.html:856
 msgid "Моля добавете поне един артикул към поръчката."
 msgstr "Please add at least one item to the order."
 
-#: app.py:19727
+#: app.py:19778
 msgid "Невалидни артикули в поръчката."
 msgstr "Invalid items in the order."
 
-#: app.py:19741
+#: app.py:19792
 #, python-format
 msgid "Поръчка %(order_number)s беше успешно изпратена!"
 msgstr "Order %(order_number)s was sent successfully."
 
-#: app.py:19752
+#: app.py:19803
 #, python-format
 msgid ""
 "Внимание: поръчка %(order_number)s има недостатъчна наличност за: "
@@ -249,11 +249,11 @@ msgstr ""
 "Warning: order %(order_number)s has insufficient stock for: "
 "%(missing_desc)s. See the Missing Stock dashboard."
 
-#: app.py:19891
+#: app.py:19942
 msgid "Нямате достъп до тази поръчка."
 msgstr "You do not have access to this order."
 
-#: app.py:19895
+#: app.py:19946
 msgid ""
 "Поръчката вече е в процес на изработка (или вече е приключена/отменена) и"
 " не може да бъде отменена."
@@ -261,56 +261,56 @@ msgstr ""
 "The order is already in production (or already completed/cancelled) and "
 "cannot be cancelled."
 
-#: app.py:19902
+#: app.py:19953
 #, python-format
 msgid "Поръчка %(order_number)s беше отменена."
 msgstr "Order %(order_number)s was cancelled."
 
-#: app.py:23514
+#: app.py:23565
 msgid "Моля въведете име на клиента."
 msgstr "Please enter the client name."
 
-#: app.py:23552
+#: app.py:23603
 msgid "Моля въведете име на куриера."
 msgstr "Please enter the courier name."
 
-#: app.py:34223
+#: app.py:34329
 msgid "Страницата не е намерена"
 msgstr "Page not found"
 
-#: app.py:34224
+#: app.py:34330
 msgid "Проверете адреса или се върнете към началото."
 msgstr "Check the address or return to the homepage."
 
-#: app.py:34229
+#: app.py:34335
 msgid "Нямате достъп"
 msgstr "Access denied"
 
-#: app.py:34230
+#: app.py:34336
 msgid "Нямате права за тази страница."
 msgstr "You do not have permission for this page."
 
-#: app.py:34235
+#: app.py:34341
 msgid "Твърде много опити"
 msgstr "Too many attempts"
 
-#: app.py:34236
+#: app.py:34342
 msgid "Изчакайте малко и опитайте отново."
 msgstr "Please wait a moment and try again."
 
-#: app.py:34241
+#: app.py:34347
 msgid "Възникна грешка"
 msgstr "An error occurred"
 
-#: app.py:34242
+#: app.py:34348
 msgid "Нещо се обърка от наша страна. Опитайте отново по-късно."
 msgstr "Something went wrong on our end. Please try again later."
 
-#: app.py:34249
+#: app.py:34355
 msgid "Изтекла сесия на формата"
 msgstr "Form session expired"
 
-#: app.py:34250
+#: app.py:34356
 msgid "Презаредете страницата и опитайте отново."
 msgstr "Reload the page and try again."
 
@@ -589,7 +589,7 @@ msgstr "Volovite St, 5700 Teteven"
 msgid "Телефон"
 msgstr "Phone"
 
-#: templates/detail_dxf_dashboard.html:8 templates/factory3d.html:882
+#: templates/detail_dxf_dashboard.html:8 templates/factory3d.html:1036
 msgid "Файлове"
 msgstr "Files"
 
@@ -629,7 +629,7 @@ msgstr "File"
 msgid "Качен от"
 msgstr "Uploaded by"
 
-#: templates/detail_dxf_dashboard.html:324
+#: templates/detail_dxf_dashboard.html:324 templates/factory3d.html:154
 msgid "Дата"
 msgstr "Date"
 
@@ -646,11 +646,11 @@ msgstr "Administrators only"
 msgid "Няма качени файлове."
 msgstr "No files uploaded."
 
-#: templates/detail_dxf_dashboard.html:1093 templates/library.html:228
+#: templates/detail_dxf_dashboard.html:1092 templates/library.html:228
 msgid "Визуализация"
 msgstr "Preview"
 
-#: templates/detail_dxf_dashboard.html:1097 templates/library.html:232
+#: templates/detail_dxf_dashboard.html:1096 templates/library.html:232
 msgid "Зареждане..."
 msgstr "Loading..."
 
@@ -662,68 +662,104 @@ msgstr "Error"
 msgid "Към началото"
 msgstr "Back to homepage"
 
-#: templates/factory3d.html:7 templates/factory3d.html:118
+#: templates/factory3d.html:7 templates/factory3d.html:121
 #: templates/partials/navbar.html:24
 msgid "Фабрика 3D"
 msgstr "Factory 3D"
 
-#: templates/factory3d.html:122
+#: templates/factory3d.html:125
 msgid "3D карта"
 msgstr "3D map"
 
-#: templates/factory3d.html:123
+#: templates/factory3d.html:126
 msgid "План (редакция)"
 msgstr "Plan (editor)"
 
-#: templates/factory3d.html:124
+#: templates/factory3d.html:127
 msgid "Покрив и панели"
 msgstr "Roof and panels"
 
-#: templates/factory3d.html:125 templates/factory3d.html:178
+#: templates/factory3d.html:128 templates/factory3d.html:189
 msgid "Свои обекти"
 msgstr "Own objects"
 
-#: templates/factory3d.html:126 templates/factory3d.html:176
+#: templates/factory3d.html:129 templates/factory3d.html:187
 msgid "Устройства и схеми"
 msgstr "Devices and diagrams"
 
-#: templates/factory3d.html:129
+#: templates/factory3d.html:132
 msgid "Слоеве: какво да се вижда"
 msgstr "Layers: what to show"
 
-#: templates/factory3d.html:133
+#: templates/factory3d.html:136
 msgid "Изглед"
 msgstr "View"
 
-#: templates/factory3d.html:135
+#: templates/factory3d.html:138
 msgid "Изометричен"
 msgstr "Isometric"
 
-#: templates/factory3d.html:136
+#: templates/factory3d.html:139
 msgid "Отгоре"
 msgstr "Top"
 
-#: templates/factory3d.html:137
+#: templates/factory3d.html:140
 msgid "Отпред"
 msgstr "Front"
 
-#: templates/factory3d.html:138
+#: templates/factory3d.html:141
 msgid "Отстрани"
 msgstr "Side"
 
-#: templates/factory3d.html:140
+#: templates/factory3d.html:142
+msgid "Сенки върху покрива"
+msgstr "Shadows on the roof"
+
+#: templates/factory3d.html:143
+msgid "Слънце и планини"
+msgstr "Sun and mountains"
+
+#: templates/factory3d.html:145
 msgid "Зона"
 msgstr "Zone"
 
-#: templates/factory3d.html:145
+#: templates/factory3d.html:150
 msgid "Слънце"
 msgstr "Sun"
 
-#: templates/factory3d.html:148
+#: templates/factory3d.html:151
+msgid "Пусни деня: сенките се движат"
+msgstr "Play the day: the shadows move"
+
+#: templates/factory3d.html:155
 msgid "Сега"
 msgstr "Now"
 
-#: templates/factory3d.html:152
+#: templates/factory3d.html:157
+msgid "Клик = избор на дата и час"
+msgstr "Click to pick a date and time"
+
+#: templates/factory3d.html:158
+msgid "пряко слънце върху панелите"
+msgstr "direct sun on the panels"
+
+#: templates/factory3d.html:158 templates/factory3d.html:739
+msgid "зад планината"
+msgstr "behind the mountain"
+
+#: templates/factory3d.html:158
+msgid "засенчен панел"
+msgstr "shaded panel"
+
+#: templates/factory3d.html:161
+msgid "Релеф"
+msgstr "Terrain"
+
+#: templates/factory3d.html:161 templates/factory3d.html:1065
+msgid "Снимка"
+msgstr "Photo"
+
+#: templates/factory3d.html:163
 msgid ""
 "Влачене - въртене · колело - мащаб · десен бутон - местене · клик върху "
 "машина - детайли"
@@ -731,544 +767,592 @@ msgstr ""
 "Drag - rotate · wheel - zoom · right button - pan · click a machine - "
 "details"
 
-#: templates/factory3d.html:155 templates/factory3d.html:189
+#: templates/factory3d.html:166 templates/factory3d.html:203
 msgid "Лазер"
 msgstr "Laser"
 
-#: templates/factory3d.html:156 templates/factory3d.html:189
+#: templates/factory3d.html:167 templates/factory3d.html:203
 msgid "Фрезов център"
 msgstr "Milling centre"
 
-#: templates/factory3d.html:157 templates/factory3d.html:189
+#: templates/factory3d.html:168 templates/factory3d.html:203
 msgid "Струг"
 msgstr "Lathe"
 
-#: templates/factory3d.html:158 templates/factory3d.html:190
+#: templates/factory3d.html:169 templates/factory3d.html:204
 msgid "Абкант"
 msgstr "Press brake"
 
-#: templates/factory3d.html:159 templates/factory3d.html:190
+#: templates/factory3d.html:170 templates/factory3d.html:204
 msgid "Друго"
 msgstr "Other"
 
-#: templates/factory3d.html:160 templates/factory3d.html:447
+#: templates/factory3d.html:171 templates/factory3d.html:521
 msgid "Инвертор"
 msgstr "Inverter"
 
-#: templates/factory3d.html:161 templates/factory3d.html:447
+#: templates/factory3d.html:172 templates/factory3d.html:521
 msgid "Батериен блок"
 msgstr "Battery unit"
 
-#: templates/factory3d.html:162 templates/factory3d.html:447
+#: templates/factory3d.html:173 templates/factory3d.html:521
 msgid "Ел. табло"
 msgstr "Electrical panel"
 
-#: templates/factory3d.html:169
+#: templates/factory3d.html:180
 msgid "Схема на разпределението"
 msgstr "Distribution diagram"
 
-#: templates/factory3d.html:169
+#: templates/factory3d.html:180
 msgid "Карти на помещенията"
 msgstr "Room maps"
 
-#: templates/factory3d.html:170
+#: templates/factory3d.html:181
 msgid "Сгради и помещения"
 msgstr "Buildings and rooms"
 
-#: templates/factory3d.html:170
+#: templates/factory3d.html:181
 msgid "Ел. табла"
 msgstr "Electrical panels"
 
-#: templates/factory3d.html:170
+#: templates/factory3d.html:181
 msgid "Конвектори"
 msgstr "Convectors"
 
-#: templates/factory3d.html:171
+#: templates/factory3d.html:182
 msgid "Температурни сензори"
 msgstr "Temperature sensors"
 
-#: templates/factory3d.html:171
+#: templates/factory3d.html:182
 msgid "Измерватели и консумация"
 msgstr "Meters and consumption"
 
-#: templates/factory3d.html:172
+#: templates/factory3d.html:183
 msgid "Мрежа"
 msgstr "Network"
 
-#: templates/factory3d.html:172
+#: templates/factory3d.html:183
 msgid "Батерийно стопанство"
 msgstr "Battery storage"
 
-#: templates/factory3d.html:172
+#: templates/factory3d.html:183
 msgid "Машини и досиета"
 msgstr "Machines and dossiers"
 
-#: templates/factory3d.html:172
+#: templates/factory3d.html:183
 msgid "Камери"
 msgstr "Cameras"
 
-#: templates/factory3d.html:172 templates/factory3d.html:447
+#: templates/factory3d.html:183 templates/factory3d.html:521
 msgid "Термопомпа"
 msgstr "Heat pump"
 
-#: templates/factory3d.html:172 templates/factory3d.html:447
+#: templates/factory3d.html:183 templates/factory3d.html:521
 msgid "Сървър"
 msgstr "Server"
 
-#: templates/factory3d.html:179
+#: templates/factory3d.html:190
 msgid "Покрив и соларни панели"
 msgstr "Roof and solar panels"
 
-#: templates/factory3d.html:326
+#: templates/factory3d.html:243
+msgid "Зареждане на 3D моделите..."
+msgstr "Loading the 3D models..."
+
+#: templates/factory3d.html:397
 msgid "етажа"
 msgstr "floors"
 
-#: templates/factory3d.html:447
+#: templates/factory3d.html:521
 msgid "Конвектор"
 msgstr "Convector"
 
-#: templates/factory3d.html:447
+#: templates/factory3d.html:521
 msgid "Температурен сензор"
 msgstr "Temperature sensor"
 
-#: templates/factory3d.html:447
+#: templates/factory3d.html:521
 msgid "Мрежово устройство"
 msgstr "Network device"
 
-#: templates/factory3d.html:447
+#: templates/factory3d.html:521
 msgid "Камера"
 msgstr "Camera"
 
-#: templates/factory3d.html:554
+#: templates/factory3d.html:629
 msgid "Цялото хале"
 msgstr "Whole hall"
 
-#: templates/factory3d.html:554
+#: templates/factory3d.html:629
 msgid "Лява част"
 msgstr "Left part"
 
-#: templates/factory3d.html:554
+#: templates/factory3d.html:629
 msgid "Дясна част"
 msgstr "Right part"
 
-#: templates/factory3d.html:614
+#: templates/factory3d.html:705
+msgid "планината"
+msgstr "the mountain"
+
+#: templates/factory3d.html:705
+msgid "шапката на покрива"
+msgstr "the raised roof cap"
+
+#: templates/factory3d.html:705
+msgid "комина"
+msgstr "the chimney"
+
+#: templates/factory3d.html:705
+msgid "съседна сграда"
+msgstr "neighbouring building"
+
+#: templates/factory3d.html:712
+msgid "Засенчени панели"
+msgstr "Shaded panels"
+
+#: templates/factory3d.html:712
+msgid "Няма засенчени панели"
+msgstr "No shaded panels"
+
+#: templates/factory3d.html:739
 msgid "азимут"
 msgstr "azimuth"
 
-#: templates/factory3d.html:614
+#: templates/factory3d.html:739
 msgid "височина"
 msgstr "height"
 
-#: templates/factory3d.html:642
+#: templates/factory3d.html:755
+msgid "Пряко слънце върху панелите"
+msgstr "Direct sun on the panels"
+
+#: templates/factory3d.html:755
+msgid "ч"
+msgstr "h"
+
+#: templates/factory3d.html:755 templates/order_create.html:564
+msgid "мин"
+msgstr "min"
+
+#: templates/factory3d.html:755
+msgid "Няма пряко слънце този ден"
+msgstr "No direct sun on this day"
+
+#: templates/factory3d.html:794
 msgid "Соларни панели"
 msgstr "Solar panels"
 
-#: templates/factory3d.html:645
+#: templates/factory3d.html:797
 msgid "Скат"
 msgstr "Slope"
 
-#: templates/factory3d.html:645
-msgid "запад"
-msgstr "west"
+#: templates/factory3d.html:797
+msgid "югозапад"
+msgstr "south-west"
 
-#: templates/factory3d.html:645
-msgid "изток"
-msgstr "east"
+#: templates/factory3d.html:797
+msgid "североизток"
+msgstr "north-east"
 
-#: templates/factory3d.html:646 templates/factory3d.html:655
+#: templates/factory3d.html:798 templates/factory3d.html:808
 msgid "модула"
 msgstr "modules"
 
-#: templates/factory3d.html:648
+#: templates/factory3d.html:800
 msgid "Няма пряка светлина (нощ)"
 msgstr "No direct light (night)"
 
-#: templates/factory3d.html:648 templates/factory3d.html:849
+#: templates/factory3d.html:800 templates/factory3d.html:1003
+msgid "Слънцето е зад планината - само разсеяна светлина"
+msgstr "The sun is behind the mountain - diffuse light only"
+
+#: templates/factory3d.html:800 templates/factory3d.html:1003
 msgid "Огряване"
 msgstr "Irradiance"
 
-#: templates/factory3d.html:648
+#: templates/factory3d.html:800
 msgid "ъгъл на падане"
 msgstr "angle of incidence"
 
-#: templates/factory3d.html:650
+#: templates/factory3d.html:803
 msgid "Мощност сега"
 msgstr "Power now"
 
-#: templates/factory3d.html:650
+#: templates/factory3d.html:803
 msgid "днес"
 msgstr "today"
 
-#: templates/factory3d.html:650
+#: templates/factory3d.html:803
 msgid "месец"
 msgstr "month"
 
-#: templates/factory3d.html:650
+#: templates/factory3d.html:803
 msgid "Инверторът не отговаря"
 msgstr "The inverter is not responding"
 
-#: templates/factory3d.html:655
+#: templates/factory3d.html:808
 msgid "без стринг"
 msgstr "no string"
 
-#: templates/factory3d.html:655 templates/factory3d.html:848
+#: templates/factory3d.html:808 templates/factory3d.html:1002
 msgid "Стринг"
 msgstr "String"
 
-#: templates/factory3d.html:660
+#: templates/factory3d.html:813
 msgid "Оцвети панелите по стринг"
 msgstr "Colour the panels by string"
 
-#: templates/factory3d.html:671
+#: templates/factory3d.html:824
 msgid "Сграда"
 msgstr "Building"
 
-#: templates/factory3d.html:671
+#: templates/factory3d.html:824
 msgid "Стени"
 msgstr "Walls"
 
-#: templates/factory3d.html:671
+#: templates/factory3d.html:824
 msgid "Прозорци"
 msgstr "Windows"
 
-#: templates/factory3d.html:671
+#: templates/factory3d.html:824
 msgid "Врати"
 msgstr "Doors"
 
-#: templates/factory3d.html:671
+#: templates/factory3d.html:824
 msgid "Стълби"
 msgstr "Stairs"
 
-#: templates/factory3d.html:672
+#: templates/factory3d.html:825
 msgid "Съседни сгради"
 msgstr "Neighbouring buildings"
 
-#: templates/factory3d.html:672
+#: templates/factory3d.html:825
 msgid "Подова настилка"
 msgstr "Flooring"
 
-#: templates/factory3d.html:672
+#: templates/factory3d.html:825
 msgid "Помещения"
 msgstr "Rooms"
 
-#: templates/factory3d.html:672
+#: templates/factory3d.html:825
 msgid "Въздух: оцветяване по температура"
 msgstr "Air: colouring by temperature"
 
-#: templates/factory3d.html:672
+#: templates/factory3d.html:825
 msgid "Обзавеждане"
 msgstr "Furnishings"
 
-#: templates/factory3d.html:673
+#: templates/factory3d.html:826
 msgid "Имоти"
 msgstr "Properties"
 
-#: templates/factory3d.html:673
+#: templates/factory3d.html:826
+msgid "Планини около цеха"
+msgstr "Mountains around the shop"
+
+#: templates/factory3d.html:826
 msgid "Граници на имотите (кадастър)"
 msgstr "Property boundaries (cadastre)"
 
-#: templates/factory3d.html:674
+#: templates/factory3d.html:827
 msgid "Оборудване"
 msgstr "Equipment"
 
-#: templates/factory3d.html:674
+#: templates/factory3d.html:827
 msgid "Машини и инвентар"
 msgstr "Machines and inventory"
 
-#: templates/factory3d.html:674
+#: templates/factory3d.html:827
 msgid "Инвертори, батерии, табла"
 msgstr "Inverters, batteries, panels"
 
-#: templates/factory3d.html:675
+#: templates/factory3d.html:828
 msgid "Мрежови устройства (суичове, рутери)"
 msgstr "Network devices (switches, routers)"
 
-#: templates/factory3d.html:675
+#: templates/factory3d.html:828
 msgid "Камери и зрително поле"
 msgstr "Cameras and field of view"
 
-#: templates/factory3d.html:675
+#: templates/factory3d.html:828
 msgid "Открити обекти (хора, коли)"
 msgstr "Outdoor objects (people, cars)"
 
-#: templates/factory3d.html:675
+#: templates/factory3d.html:828
 msgid "IoT: сензори, конвектори, измерватели"
 msgstr "IoT: sensors, convectors, meters"
 
-#: templates/factory3d.html:676
+#: templates/factory3d.html:829
 msgid "Връзки (анимирани)"
 msgstr "Connections (animated)"
 
-#: templates/factory3d.html:676
+#: templates/factory3d.html:829
 msgid "Ел. връзки: табла, инвертори, батерии, машини"
 msgstr "Electrical connections: panels, inverters, batteries, machines"
 
-#: templates/factory3d.html:676
+#: templates/factory3d.html:829
 msgid "Мрежови връзки и комуникации"
 msgstr "Network connections and communications"
 
-#: templates/factory3d.html:677
+#: templates/factory3d.html:830
 msgid "Отопление: термопомпа → конвектори"
 msgstr "Heating: heat pump → convectors"
 
-#: templates/factory3d.html:677
+#: templates/factory3d.html:830
 msgid "Охлаждане: термопомпа → конвектори"
 msgstr "Cooling: heat pump → convectors"
 
-#: templates/factory3d.html:678
+#: templates/factory3d.html:831
 msgid "DC кабели на панелите (стринг -> инвертор, по билото)"
 msgstr "DC cables of the panels (string -> inverter, along the ridge)"
 
-#: templates/factory3d.html:679
+#: templates/factory3d.html:832
 msgid "Надписи"
 msgstr "Labels"
 
-#: templates/factory3d.html:679
+#: templates/factory3d.html:832
 msgid "Машини: номера и имена"
 msgstr "Machines: numbers and names"
 
-#: templates/factory3d.html:679
+#: templates/factory3d.html:832
 msgid "Други надписи"
 msgstr "Other labels"
 
-#: templates/factory3d.html:680
+#: templates/factory3d.html:833
 msgid "Покрив"
 msgstr "Roof"
 
-#: templates/factory3d.html:680
+#: templates/factory3d.html:833
 msgid "Таван и осветление"
 msgstr "Ceiling and lighting"
 
-#: templates/factory3d.html:680
+#: templates/factory3d.html:833
 msgid "Покривни панели"
 msgstr "Roof panels"
 
-#: templates/factory3d.html:680
+#: templates/factory3d.html:833
 msgid "Соларни панели (подробности)"
 msgstr "Solar panels (details)"
 
-#: templates/factory3d.html:681
+#: templates/factory3d.html:834
 msgid "Слънце: огряване и сенки (по час)"
 msgstr "Sun: illumination and shadows (by hour)"
 
-#: templates/factory3d.html:682
+#: templates/factory3d.html:835
 msgid "Лъчи от слънцето (анимация)"
 msgstr "Sun rays (animation)"
 
-#: templates/factory3d.html:717
+#: templates/factory3d.html:871
 msgid "Плътни стени (не прозрачни)"
 msgstr "Solid walls (not transparent)"
 
-#: templates/factory3d.html:721
+#: templates/factory3d.html:875
 msgid "Прозрачност на въздуха"
 msgstr "Air transparency"
 
-#: templates/factory3d.html:723
+#: templates/factory3d.html:877
 msgid "Градиент: синьо при"
 msgstr "Gradient: blue at"
 
-#: templates/factory3d.html:723
+#: templates/factory3d.html:877
 msgid "червено при"
 msgstr "red at"
 
-#: templates/factory3d.html:731
+#: templates/factory3d.html:885
 msgid "Всичко"
 msgstr "Everything"
 
-#: templates/factory3d.html:732
+#: templates/factory3d.html:886
 msgid "По подразбиране"
 msgstr "Default"
 
-#: templates/factory3d.html:733
+#: templates/factory3d.html:887
 msgid "Само машини"
 msgstr "Machines only"
 
-#: templates/factory3d.html:734
+#: templates/factory3d.html:888
 msgid "Само покрив и панели"
 msgstr "Roof and panels only"
 
-#: templates/factory3d.html:776
+#: templates/factory3d.html:930
 msgid "включен"
 msgstr "on"
 
-#: templates/factory3d.html:776
+#: templates/factory3d.html:930
 msgid "изключен"
 msgstr "off"
 
-#: templates/factory3d.html:776
+#: templates/factory3d.html:930
 msgid "не отговаря"
 msgstr "not responding"
 
-#: templates/factory3d.html:777
+#: templates/factory3d.html:931
 msgid "Изключи"
 msgstr "Switch off"
 
-#: templates/factory3d.html:777
+#: templates/factory3d.html:931
 msgid "Включи"
 msgstr "Switch on"
 
-#: templates/factory3d.html:782 templates/factory3d.html:787
+#: templates/factory3d.html:936 templates/factory3d.html:941
 msgid "няма връзка"
 msgstr "no connection"
 
-#: templates/factory3d.html:787
+#: templates/factory3d.html:941
 msgid "АВАРИЯ"
 msgstr "FAULT"
 
-#: templates/factory3d.html:787
+#: templates/factory3d.html:941
 msgid "компресор: работи"
 msgstr "compressor: running"
 
-#: templates/factory3d.html:787
+#: templates/factory3d.html:941
 msgid "компресор: спрян"
 msgstr "compressor: stopped"
 
-#: templates/factory3d.html:788
+#: templates/factory3d.html:942
 msgid "подаване"
 msgstr "supply"
 
-#: templates/factory3d.html:788
+#: templates/factory3d.html:942
 msgid "връщане"
 msgstr "return"
 
-#: templates/factory3d.html:789
+#: templates/factory3d.html:943
 msgid "външна"
 msgstr "outdoor"
 
-#: templates/factory3d.html:795
+#: templates/factory3d.html:949
 msgid "измервателят не отговаря"
 msgstr "the meter is not responding"
 
-#: templates/factory3d.html:795
+#: templates/factory3d.html:949
 msgid "няма измерватели"
 msgstr "no meters"
 
-#: templates/factory3d.html:800
+#: templates/factory3d.html:954
 msgid "няма сензор с температура за помещение"
 msgstr "no sensor with a temperature for the room"
 
-#: templates/factory3d.html:845
+#: templates/factory3d.html:999
 msgid "Соларен панел"
 msgstr "Solar panel"
 
-#: templates/factory3d.html:845
+#: templates/factory3d.html:999
 msgid "ред"
 msgstr "row"
 
-#: templates/factory3d.html:845
+#: templates/factory3d.html:999
 msgid "колона"
 msgstr "column"
 
-#: templates/factory3d.html:848
+#: templates/factory3d.html:1002
 msgid "Без стринг"
 msgstr "No string"
 
-#: templates/factory3d.html:855 templates/factory3d.html:866
+#: templates/factory3d.html:1009 templates/factory3d.html:1020
 msgid "На"
 msgstr "At"
 
-#: templates/factory3d.html:855 templates/factory3d.html:866
+#: templates/factory3d.html:1009 templates/factory3d.html:1020
 msgid "м от пода"
 msgstr "m above the floor"
 
-#: templates/factory3d.html:864
+#: templates/factory3d.html:1018
 msgid "Статус"
 msgstr "Status"
 
-#: templates/factory3d.html:864 templates/order_create.html:168
+#: templates/factory3d.html:1018 templates/order_create.html:168
 #: templates/upload.html:85
 msgid "Работи"
 msgstr "Running"
 
-#: templates/factory3d.html:864 templates/order_create.html:168
+#: templates/factory3d.html:1018 templates/order_create.html:168
 #: templates/upload.html:85
 msgid "Свободна"
 msgstr "Idle"
 
-#: templates/factory3d.html:864 templates/order_create.html:168
+#: templates/factory3d.html:1018 templates/order_create.html:168
 #: templates/upload.html:85
 msgid "Поддръжка"
 msgstr "Maintenance"
 
-#: templates/factory3d.html:865
+#: templates/factory3d.html:1019
 msgid "Инвентар"
 msgstr "Inventory"
 
-#: templates/factory3d.html:865
+#: templates/factory3d.html:1019
 msgid "без име"
 msgstr "unnamed"
 
-#: templates/factory3d.html:875
+#: templates/factory3d.html:1029
 msgid "Консумация"
 msgstr "Consumption"
 
-#: templates/factory3d.html:876 templates/library.html:7
+#: templates/factory3d.html:1030 templates/library.html:7
 msgid "Табло"
 msgstr "Dashboard"
 
-#: templates/factory3d.html:878 templates/partials/footer.html:15
+#: templates/factory3d.html:1032 templates/partials/footer.html:15
 #: templates/partials/navbar.html:28 templates/services.html:7
 msgid "Услуги"
 msgstr "Services"
 
-#: templates/factory3d.html:879
+#: templates/factory3d.html:1033
 msgid "Последна поддръжка"
 msgstr "Last maintenance"
 
-#: templates/factory3d.html:880
+#: templates/factory3d.html:1034
 msgid "Комуникации"
 msgstr "Communications"
 
-#: templates/factory3d.html:894
+#: templates/factory3d.html:1048
 msgid "Връзки"
 msgstr "Connections"
 
-#: templates/factory3d.html:899
+#: templates/factory3d.html:1053
 msgid "Състояние"
 msgstr "State"
 
-#: templates/factory3d.html:906 templates/factory3d.html:908
-#: templates/factory3d.html:911
+#: templates/factory3d.html:1060 templates/factory3d.html:1062
+#: templates/factory3d.html:1065
 msgid "Видео"
 msgstr "Video"
 
-#: templates/factory3d.html:911
-msgid "Снимка"
-msgstr "Photo"
-
-#: templates/factory3d.html:915
+#: templates/factory3d.html:1069
 msgid "Калибрирай по обекти"
 msgstr "Calibrate by objects"
 
-#: templates/factory3d.html:921
+#: templates/factory3d.html:1075
 msgid "Превключи"
 msgstr "Toggle"
 
-#: templates/factory3d.html:926
+#: templates/factory3d.html:1080
 msgid "Виж лог"
 msgstr "View log"
 
-#: templates/factory3d.html:926
+#: templates/factory3d.html:1080
 msgid "Управление"
 msgstr "Control"
 
-#: templates/factory3d.html:932
+#: templates/factory3d.html:1086
 msgid "Измерватели"
 msgstr "Meters"
 
-#: templates/factory3d.html:934
+#: templates/factory3d.html:1088
 msgid "прикачи"
 msgstr "attach"
 
-#: templates/factory3d.html:940
+#: templates/factory3d.html:1094
 msgid "Откачи"
 msgstr "Detach"
 
-#: templates/factory3d.html:946
+#: templates/factory3d.html:1100
 msgid "Досие"
 msgstr "Dossier"
 
-#: templates/factory3d.html:947
+#: templates/factory3d.html:1101
 msgid "Редактирай"
 msgstr "Edit"
 
@@ -2536,10 +2620,6 @@ msgstr "e.g. Speedy / Econt"
 #: templates/order_create.html:978
 msgid "Добави куриер"
 msgstr "Add courier"
-
-#: templates/order_create.html:564
-msgid "мин"
-msgstr "min"
 
 #: templates/order_create.html:616
 msgid "Моля изберете услуга."

@@ -32,7 +32,10 @@
         #f3-layers .presets { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; }
         #f3-roofframe { width: 100%; height: 86vh; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); }
         #f3-sunbar { position: absolute; left: 12px; top: 12px; z-index: 5; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 6px;
-                     padding: 8px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 0.85rem; max-width: 70%; }
+                     padding: 8px 12px; display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; font-size: 0.85rem; width: 430px; max-width: 70%; }
+        #f3-sunbar .sw { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 6px; border-radius: 2px; }
+        @media (max-width: 760px) { #f3-sunbar { box-sizing: border-box; max-width: calc(100% - 24px); } #f3-sunbar canvas { height: 64px !important; } #f3-sunbar:not([hidden]) ~ #f3-solar { box-sizing: border-box; top: auto; bottom: 34px; max-width: calc(100% - 24px); max-height: 17%; } #f3-hint { display: none; } }
+        #f3-credit { position: absolute; left: 12px; bottom: 6px; z-index: 4; font-size: 0.68rem; color: var(--text-muted); }
         #f3-solar { position: absolute; right: 12px; top: 12px; z-index: 5; width: 300px; max-width: 46%; max-height: 80%; overflow-y: auto; background: var(--bg-surface);
                     border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 14px; font-size: 0.85rem; }
         #f3-solar h4 { margin: 0 0 6px; } #f3-solar .sl { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border-color); }
@@ -136,6 +139,8 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
             <button class="f3-btn" data-v="top">{{ _('Отгоре') }}</button>
             <button class="f3-btn" data-v="front">{{ _('Отпред') }}</button>
             <button class="f3-btn" data-v="side">{{ _('Отстрани') }}</button>
+            <button class="f3-btn" data-v="shade">{{ _('Сенки върху покрива') }}</button>
+            <button class="f3-btn" data-v="mountains">⛰ {{ _('Слънце и планини') }}</button>
         </div>
         <span class="sep">{{ _('Зона') }}</span>
         <div class="grp" id="f3-rooms"></div>
@@ -143,11 +148,17 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
     <div id="f3-wrap">
         <div id="f3-sunbar" hidden>
             <b>☀ {{ _('Слънце') }}</b>
-            <input type="range" id="f3-sunmin" min="0" max="1439" step="5" style="width:220px">
+            <button class="f3-btn" id="f3-sunplay" type="button" title="{{ _('Пусни деня: сенките се движат') }}" aria-label="{{ _('Пусни деня: сенките се движат') }}">▶</button>
+            <input type="range" id="f3-sunmin" min="0" max="1439" step="1" style="flex:1 1 200px;min-width:0">
             <span id="f3-suntime"></span><span id="f3-sunpos" style="color:var(--text-muted)"></span>
+            <input type="date" id="f3-sundate" aria-label="{{ _('Дата') }}">
             <button class="f3-btn" id="f3-sunnow" type="button">{{ _('Сега') }}</button>
+            <span id="f3-sunlit" style="flex-basis:100%"></span>
+            <canvas id="f3-sunyear" style="width:100%;height:96px;cursor:pointer" title="{{ _('Клик = избор на дата и час') }}"></canvas>
+            <span style="flex-basis:100%;color:var(--text-muted);font-size:0.78rem"><i class="sw" style="background:#fbbf24"></i>{{ _('пряко слънце върху панелите') }} <i class="sw" style="background:#64748b"></i>{{ _('зад планината') }} <i class="sw" style="background:#8b2f3c"></i>{{ _('засенчен панел') }}</span>
         </div>
         <div id="f3-solar" hidden></div>
+        <div id="f3-credit" hidden>{{ _('Релеф') }}: Copernicus DEM GLO-30 © DLR e.V. / Airbus DS · {{ _('Снимка') }}: <a href="https://cloudless.eox.at" style="color:inherit" target="_blank" rel="noopener">EOxCloudless</a> © EOX (Copernicus Sentinel 2016), CC BY 4.0</div>
         <div id="f3-info"></div>
         <div id="f3-hint">{{ _('Влачене - въртене · колело - мащаб · десен бутон - местене · клик върху машина - детайли') }}</div>
     </div>
@@ -184,7 +195,10 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { buildMachine, buildAccessory, buildEquipment, buildFixture, makeTextures } from "{{ url_for('static', filename='js/hall_models.js') }}";
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { loadGltf, loadModels, buildMachine, buildAccessory, buildEquipment, buildFixture, makeTextures } from "{{ url_for('static', filename='js/hall_models.js') }}";
+import { terrain } from "{{ url_for('static', filename='js/hall_terrain.js') }}";
+import { RISE, HALL_AZ, sunVector, slopeGroup, modulePos, roofCasters, panelShade, hm, drawSunYear as drawYear, pickSunYear } from "{{ url_for('static', filename='js/sun_shade.js') }}";
 
 const CAT = { laser: [0xe07a2f, "{{ _('Лазер') }}"], mill: [0x3b82f6, "{{ _('Фрезов център') }}"], lathe: [0x14b8a6, "{{ _('Струг') }}"],
               press: [0xa855f7, "{{ _('Абкант') }}"], util: [0x94a3b8, "{{ _('Друго') }}"] };
@@ -197,10 +211,11 @@ const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 const wrap = document.getElementById('f3-wrap');
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(dark ? 0x12161c : 0xe9eef4);
-const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 600);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 40000);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(devicePixelRatio);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 wrap.prepend(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -211,10 +226,33 @@ scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 1.2);
 sun.position.set(48, 50, 36);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -75, right: 75, top: 55, bottom: -55, near: 1, far: 260 });   // wide enough for objects outside the first hall too
+{ const s = matchMedia('(pointer: coarse)').matches ? 2048 : Math.min(4096, renderer.capabilities.maxTextureSize); sun.shadow.mapSize.set(s, s); }
+sun.shadow.normalBias = 0.03;
+Object.assign(sun.shadow.camera, { left: -112, right: 112, top: 112, bottom: -112, near: 1, far: 260 });   // the whole yard
 sun.target.position.set(28, 0, 6);
 scene.add(sun, sun.target);
+
+// realistic models (Blender, hall.glb), reflections of a workshop (env.hdr) and floor photos; whatever has not arrived in 8 s is left out - the scene
+// is then built with the simple models / plain colours (they are cached for the next visit)
+const HALL3D = { glb: "{{ url_for('static', filename='hall3d/hall.glb') }}", env: "{{ url_for('static', filename='hall3d/env.hdr') }}", floor: "{{ url_for('static', filename='hall3d/floor_color.jpg') }}",
+                 floorN: "{{ url_for('static', filename='hall3d/floor_normal.jpg') }}", floorR: "{{ url_for('static', filename='hall3d/floor_rough.jpg') }}", ground: "{{ url_for('static', filename='hall3d/ground_color.jpg') }}",
+                 terrain: "{{ url_for('static', filename='hall3d/terrain.glb') }}" };
+const PHOTO = {};                          // floor / floorN / floorR / ground textures that loaded
+{
+    const wait = document.createElement('div');
+    wait.textContent = "{{ _('Зареждане на 3D моделите...') }}"; wait.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text-muted)';
+    wrap.append(wait);
+    const img = (k, srgb) => new THREE.TextureLoader().loadAsync(HALL3D[k]).then(t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace; PHOTO[k] = t; });
+    const all = [loadModels(HALL3D.glb), img('floor', true), img('floorN'), img('floorR'), img('ground', true),
+        new RGBELoader().loadAsync(HALL3D.env).then(t => {
+            const pm = new THREE.PMREMGenerator(renderer); t.mapping = THREE.EquirectangularReflectionMapping;
+            scene.environment = pm.fromEquirectangular(t).texture; t.dispose(); pm.dispose();
+        })];
+    await Promise.race([Promise.allSettled(all.map(p => p.catch(e => console.warn('hall3d:', e)))), new Promise(r => setTimeout(r, 8000))]);
+    wait.remove();
+}
+if (scene.environment) { hemi.intensity = 0.25; sun.intensity = 2.4; renderer.toneMappingExposure = 0.8; }      // most of the light then comes from the surroundings
+function envLight(k) { scene.traverse(o => { [].concat(o.material || []).forEach(m => { if ('envMapIntensity' in m) m.envMapIntensity = 0.55 * k; }); }); }
 
 let tgt = scene;                           // layer group the next objects go into
 const LAYER = {};                          // key -> THREE.Group, toggled from the "Слоеве" panel (and the plan's SVG classes)
@@ -248,24 +286,47 @@ function place(group, item, pickItem) {
     group.rotation.y = (item.rotation || 0) * Math.PI / 180;
     group.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; if (pickItem) { o.userData.item = pickItem; o.userData.group = group; pickables.push(o); } } });
     tgt.add(group);
+    if (!(item.elevation > 0.1)) {         // soft contact shadow on the floor (not clickable)
+        const b = new THREE.Mesh(new THREE.PlaneGeometry(item.width * 1.5, item.depth * 1.5), blobMat);
+        b.rotation.x = -Math.PI / 2; b.position.set(group.position.x, (item.elevation || 0) + 0.012, group.position.z); tgt.add(b);
+    }
     return group;
 }
 
 // floor, then walls / doors / marked rooms / neighbouring buildings from HallShape
 const TEX = makeTextures(dark);
-const floorTex = TEX.concrete.clone(); floorTex.repeat.set(W / 4, D / 4); floorTex.needsUpdate = true;
-box(0, W, 0, D, -0.3, 0, new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85 })).receiveShadow = true;
-const oldMat = new THREE.MeshStandardMaterial({ color: dark ? 0x3a3f47 : 0xb7bcc4 });
+const blobMat = new THREE.MeshBasicMaterial({ map: TEX.blob, transparent: true, depthWrite: false, opacity: 0.7 });
+const tiled = (t, u, v) => { t = t.clone(); t.repeat.set(u, v); t.needsUpdate = true; return t; };
+const floorPhoto = PHOTO.floor ? { map: tiled(PHOTO.floor, W / 6, D / 6), color: dark ? 0x8a8d92 : 0xffffff, roughness: 1 } : { map: tiled(TEX.concrete, W / 4, D / 4), roughness: 0.85 };
+if (PHOTO.floorN) { floorPhoto.normalMap = tiled(PHOTO.floorN, W / 6, D / 6); floorPhoto.normalScale = new THREE.Vector2(0.5, 0.5); }
+if (PHOTO.floorR) floorPhoto.roughnessMap = tiled(PHOTO.floorR, W / 6, D / 6);
+box(0, W, 0, D, -0.3, 0, new THREE.MeshStandardMaterial(floorPhoto)).receiveShadow = true;
+let yard = null;
+if (PHOTO.ground) {                        // yard around the hall, fading into the background
+    const g = yard = new THREE.Mesh(new THREE.CircleGeometry(400, 48), new THREE.MeshStandardMaterial({ map: tiled(PHOTO.ground, 130, 130), color: dark ? 0x55585e : 0xffffff, roughness: 1 }));
+    g.rotation.x = -Math.PI / 2; g.position.set(W / 2, -0.32, D / 2); g.receiveShadow = true; scene.add(g);
+    scene.fog = new THREE.Fog(0, 90, 330); scene.fog.color = scene.background;
+}
+const oldMat = new THREE.MeshStandardMaterial({ map: tiled(TEX.panel, 12, 1), color: dark ? 0x6d7278 : 0xc9cdd2, roughness: 0.8 });
 let wallOpacity = 0.35;
-const wallMats = [];
+// Cutaway: a wall / door standing between the camera and the middle of the view turns see-through, all the others stay solid.
+// "Плътни стени" (wallOpacity 1) switches it off.
+const CUT = [];
+function cutaway(m, s) { CUT.push({ m, mat: m.material, ax: s.width >= s.depth ? 'z' : 'x' }); return m; }
+function updateCutaway() {
+    CUT.forEach(c => {
+        const w = c.m.position[c.ax], hide = wallOpacity < 1 && (camera.position[c.ax] - w) * (controls.target[c.ax] - w) < 0, to = hide ? 0.12 : 1, o = c.mat.opacity;
+        if (Math.abs(to - o) < 0.005) { if (o !== to) { c.mat.opacity = to; c.mat.depthWrite = !hide; } return; }
+        c.mat.opacity = o + (to - o) * 0.15; c.mat.depthWrite = c.mat.opacity > 0.8;
+    });
+}
 function wallMaterial(len) {              // every wall gets its own copy so the 1 m panel texture repeats per metre of its length
     const map = TEX.panel.clone(); map.repeat.set(Math.max(1, len), 1); map.needsUpdate = true;
-    const m = new THREE.MeshStandardMaterial({ map, roughness: 0.8, transparent: true, opacity: wallOpacity, depthWrite: wallOpacity > 0.8 });
-    wallMats.push(m);
+    const m = new THREE.MeshStandardMaterial({ map, color: 0xe6edf5, bumpMap: map, bumpScale: 1.5, roughness: 0.6, transparent: true, opacity: 1 });
     return m;
 }
 const glassMat = new THREE.MeshStandardMaterial({ color: 0x7fb4e0, roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.25, depthWrite: false });
-const doorMat = new THREE.MeshStandardMaterial({ color: 0xf5b301 });
+const doorMat = s => new THREE.MeshStandardMaterial({ map: Math.max(s.width, s.depth) > 1.8 ? TEX.gate : TEX.leaf, roughness: 0.5, transparent: true });
 const fixtureMat = new THREE.MeshStandardMaterial({ color: dark ? 0x8a6f57 : 0xb08968 });
 const floorMat = new THREE.MeshStandardMaterial({ color: dark ? 0x6b6358 : 0xd9cdb4, roughness: 0.9 });
 const stairMat = new THREE.MeshStandardMaterial({ color: dark ? 0x9aa4b2 : 0xc9b48c });
@@ -295,16 +356,26 @@ function wallPieces(s) {
     });
     return pcs;
 }
+// furniture drawn on the plan without a 3D look: recognised by its name, or by size for the unnamed chairs / sinks / toilets
+function guessFixture(s) {
+    const n = (s.name || '').toLowerCase(), a = Math.max(s.width, s.depth), h = s.height;
+    if (/плот/.test(n)) return 'counter';
+    if (/маса|масичка/.test(n)) return 'desk';
+    if (/гардероб|шкаф/.test(n)) return 'locker';
+    if (n || a > 0.6) return null;
+    return h <= 0.2 && s.elevation > 0.5 ? 'sink' : Math.abs(h - 0.45) < 0.03 ? 'stool' : Math.abs(h - 0.4) < 0.02 ? 'toilet' : null;
+}
 SHAPES.forEach(s => {
     if (s.kind === 'building') return;      // a building is only a list entry (name, parcel, rooms) - nothing is drawn for it
     tgt = layer(s.kind);
     const x1 = s.x + s.width, z1 = s.z + s.depth, cx = s.x + s.width / 2, cz = s.z + s.depth / 2;
     const y0 = s.elevation || 0, y1 = y0 + s.height;
-    if (s.kind === 'wall') wallPieces(s).forEach(p => box(p[0], p[1], p[4], p[5], p[2], p[3], wallMaterial(Math.max(p[1] - p[0], p[5] - p[4]))));
+    if (s.kind === 'wall') wallPieces(s).forEach(p => { cutaway(box(p[0], p[1], p[4], p[5], p[2], p[3], wallMaterial(Math.max(p[1] - p[0], p[5] - p[4]))), s).receiveShadow = true; });
     else if (s.kind === 'window') { const m = box(s.x, x1, s.z, z1, y0, y1, glassMat); const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x5a6470 })); e.position.copy(m.position); tgt.add(e); }
-    else if (s.kind === 'door') { box(s.x, x1, s.z, z1, y0, y1, doorMat); if (s.label) label(s.label, cx, y1 + 0.7, z1 + 0.5, 1.1); }
+    else if (s.kind === 'door') { cutaway(box(s.x, x1, s.z, z1, y0, y1, doorMat(s)), s); if (s.label) label(s.label, cx, y1 + 0.7, z1 + 0.5, 1.1); }
     else if (s.kind === 'fixture') {
-        if (s.model) { const [lw, ld] = dims(s.width, s.depth, s.rotation); place(buildFixture(s.model, lw, ld, s.height), s, null); }
+        const model = s.model || guessFixture(s);
+        if (model) { const [lw, ld] = dims(s.width, s.depth, s.rotation); place(buildFixture(model, lw, ld, s.height), s, null); }
         else box(s.x, x1, s.z, z1, y0, y1, fixtureMat);
         if (s.label) label(s.label, cx, y1 + 0.4, cz, 0.6);
     }
@@ -317,7 +388,7 @@ SHAPES.forEach(s => {
     else if (s.kind === 'block') { box(s.x, x1, s.z, z1, y0, y1, oldMat); if (s.label) label(s.label, cx, y1 + 1.5, cz, 1.4); }
     else {                                  // marked room: one tinted slab per floor + an outline of the whole volume
         const col = ROOM_COLORS[roomNo++ % ROOM_COLORS.length], fh = s.height > 0 ? s.height : 3, n = s.floors || 1;
-        const mat = new THREE.MeshStandardMaterial({ color: col, transparent: true, opacity: 0.3 });
+        const mat = new THREE.MeshStandardMaterial({ color: col, transparent: true, opacity: 0.12, depthWrite: false });
         for (let i = 0; i < n; i++) box(s.x, x1, s.z, z1, y0 + i * fh, y0 + i * fh + 0.05, mat);
         if (n > 1 || y0 > 0) {
             const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(s.width, n * fh, s.depth)), new THREE.LineBasicMaterial({ color: col }));
@@ -353,27 +424,33 @@ PARCELS.forEach(p => {
 });
 tgt = scene;
 
-// roof: gable of sandwich panels running down the slope (ridge along X at mid-depth, eaves at wall height H)
-const roof = new THREE.Group();
-const RISE = 1.2, half = D / 2, run = Math.hypot(half, RISE), tilt = Math.atan2(RISE, half);
+// roof: gable of sandwich panels running down the slope (ridge along X at mid-depth, eaves at wall height H, sheets reach OV past the wall);
+// ridge cap, eave trim, the raised flat cap and the chimney are placed after the satellite picture of the real roof
+const roof = new THREE.Group(), OV = 0.5;
+const DIM = { W, D, H, l: SOLAR.l, w: SOLAR.w }, half = D / 2, run = Math.hypot(half, RISE), tilt = Math.atan2(RISE, half);
 {
     const PW = 1.0, GAP = 0.04;
-    const panelMat = new THREE.MeshStandardMaterial({ color: dark ? 0x8391a3 : 0xdfe6ee, side: THREE.DoubleSide });
-    const seamMat = new THREE.MeshStandardMaterial({ color: dark ? 0x2b333e : 0x7d8a99 });
+    const panelMat = new THREE.MeshStandardMaterial({ color: dark ? 0x8391a3 : 0xe4e5e4, side: THREE.DoubleSide });
+    const seamMat = new THREE.MeshStandardMaterial({ color: dark ? 0x2b333e : 0x7d8a99 }), trimMat = new THREE.MeshStandardMaterial({ color: dark ? 0xa3aebb : 0xf4f5f6 });
     [-1, 1].forEach(sgn => {                                   // sgn -1: back slope (z 0..6), +1: front slope (z 6..12)
         const slope = new THREE.Group();
         slope.position.set(W / 2, H + RISE / 2 + 0.05, half + sgn * half / 2);
         slope.rotation.x = sgn * tilt;
-        const under = new THREE.Mesh(new THREE.BoxGeometry(W, 0.08, run), seamMat);
+        const under = new THREE.Mesh(new THREE.BoxGeometry(W, 0.08, run + OV), seamMat);
+        under.position.z = sgn * OV / 2;
         slope.add(under);
         for (let x0 = 0; x0 < W - 0.01; x0 += PW) {
             const w = Math.min(PW, W - x0) - GAP;
-            const p = new THREE.Mesh(new THREE.BoxGeometry(w, 0.1, run), panelMat);
-            p.position.set(x0 + w / 2 + GAP / 2 - W / 2, 0.02, 0);
+            const p = new THREE.Mesh(new THREE.BoxGeometry(w, 0.1, run + OV), panelMat);
+            p.position.set(x0 + w / 2 + GAP / 2 - W / 2, 0.02, sgn * OV / 2);
             slope.add(p);
         }
+        const part = (w, h, d, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), trimMat); m.position.set(x - W / 2, y, sgn * z); slope.add(m); };   // z = from the slope's middle to the eave
+        part(W + 0.1, 0.05, 0.35, W / 2, 0.1, 0.18 - run / 2);          // ridge cap
+        part(W + 0.1, 0.12, 0.16, W / 2, 0.05, run / 2 + OV);           // eave trim
         roof.add(slope);
     });
+    roof.add(...roofCasters(DIM, panelMat, trimMat));      // raised cap + chimney
     // gable ends (triangles) so the roof closes against the end walls
     const tri = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(D, 0), new THREE.Vector2(half, RISE)]);
     [0, W].forEach(x => {
@@ -399,23 +476,20 @@ LAYER.roof = roof; scene.add(roof);
 const solar = new THREE.Group();
 const SOLARMESH = [];
 {
-    const L = SOLAR.l, PWID = SOLAR.w, G = 0.03;
+    const L = SOLAR.l, PWID = SOLAR.w, G = 0.06;
     const geo = new THREE.BoxGeometry(L - G, 0.06, PWID - G);
     const frame = new THREE.MeshStandardMaterial({ color: 0xcfd6de });
     const cells = new THREE.MeshStandardMaterial({ color: 0x14285a, metalness: 0.3, roughness: 0.35 });
     SOLAR.slopes.slice(0, 2).forEach((panels, i) => {
-        const back = i === 0, slope = new THREE.Group();
-        slope.position.set(W / 2, H + RISE / 2 + 0.05, half + (back ? -1 : 1) * half / 2);
-        slope.rotation.x = (back ? -1 : 1) * tilt;
+        const slope = slopeGroup(i, DIM);
         panels.forEach(([row, col], pi) => {
-            const d = 0.3 + (row - 0.5) * PWID;                       // distance from the ridge along the slope
             const m = new THREE.Mesh(geo, cells);
-            m.position.set(1.0 + (col - 0.5) * L - W / 2, 0.16, back ? run / 2 - d : -run / 2 + d);
+            m.position.copy(modulePos(i, row, col, DIM)); m.userData.slope = i;
             const f = new THREE.Mesh(new THREE.BoxGeometry(L, 0.04, PWID), frame);
             f.position.set(m.position.x, 0.13, m.position.z);
             m.castShadow = f.castShadow = true;
             m.userData.item = { solarPanel: true, slope: i, row, col, string: ((SOLAR.strings || [])[i] || [])[pi] ?? null }; m.userData.group = m;
-            SOLARMESH.push(m); pickables.push(m);
+            m.userData.shade = []; SOLARMESH.push(m); pickables.push(m);
             slope.add(f, m);
         });
         solar.add(slope);
@@ -429,7 +503,7 @@ tgt = layer('machine');
 MACHINES.forEach(m => {
     const [lw, ld] = dims(m.width, m.depth, m.rotation);
     const model = m.model || DEFAULT_MODEL[m.category] || 'box';
-    const g = place(buildMachine(model, lw, ld, m.height), m, m);
+    const g = place(buildMachine(model, lw, ld, m.height, m.name + ' ' + (m.card ? m.card.title || '' : '')), m, m);
     OBJ['machine:' + m.id] = g;
     if (m.acc_length > 0) {                 // separately sized accessory (bar feeder ...), part of the same group
         const acc = buildAccessory(model, lw, ld, m.acc_length, m.acc_width, m.acc_height, m.acc_side || 'left');
@@ -452,13 +526,14 @@ EQUIP.forEach(e => {
     const g = place(buildEquipment(e.kind, lw, ld, e.height), e, Object.assign({ equip: true }, e));
     if (e.ref_id) OBJ[e.kind + ':' + e.ref_id] = g;
     if (e.kind === 'convector') {                        // own copy of the body material (the white one is shared by every model) so only this convector changes colour
-        const body = g.children.find(o => o.isMesh);
+        let body = null;
+        g.traverse(o => { if (o.isMesh && (!body || /^white/.test(o.material.name))) body = o; });
         if (body) { body.material = body.material.clone(); CONVS.push({ mat: body.material, e }); }
     }
     label(e.label, g.position.x, (e.elevation || 0) + e.height + 0.8, g.position.z, 1.3);
     if (e.cam) {                    // field of view: translucent cone from the camera, pointing along yaw (0 = +X, clockwise from above) and tilted down
         const c = e.cam, len = c.range, rad = c.fov >= 359 ? len * 0.9 : Math.min(len * Math.tan(c.fov * Math.PI / 360), len * 3);
-        const cone = new THREE.Mesh(new THREE.ConeGeometry(rad, len, 24, 1, true), new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false }));
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(rad, len, 24, 1, true), new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.04, side: THREE.DoubleSide, depthWrite: false }));
         cone.geometry.translate(0, -len / 2, 0);        // apex at the origin, axis along -Y
         const pivot = new THREE.Group();
         pivot.position.set(e.x + e.width / 2, (e.elevation || 0) + e.height / 2, e.z + e.depth / 2);
@@ -554,6 +629,14 @@ const DIRS = { iso: [-1, 1.1, 1.3], top: [0, 2.4, 0.001], front: [0, 0.55, 1.6],
 const ZONES = [["{{ _('Цялото хале') }}", 28, 62], ["{{ _('Лява част') }}", 14, 32], ["{{ _('Дясна част') }}", 45, 26]];
 let view = 'iso', tx = 28, span = 62, anim = null;
 function goView() {
+    if (view === 'mountains') {            // from the yard's side over the roof to the mountain that takes the afternoon sun
+        anim = { t: 0, fromP: camera.position.clone(), fromT: controls.target.clone(), toP: new THREE.Vector3(tx + 165, 190, 430), toT: new THREE.Vector3(tx, 150, D / 2) };
+        return;
+    }
+    if (view === 'shade') {                // over the back slope, from the mountain's side
+        anim = { t: 0, fromP: camera.position.clone(), fromT: controls.target.clone(), toP: new THREE.Vector3(tx - 2, 46, -44), toT: new THREE.Vector3(tx - 7, 3, D / 2 - 3) };
+        return;
+    }
     const target = new THREE.Vector3(tx, 0, D / 2);
     const dir = new THREE.Vector3(...DIRS[view]).normalize().multiplyScalar(span * 1.05);
     anim = { t: 0, fromP: camera.position.clone(), fromT: controls.target.clone(), toP: target.clone().add(dir), toT: target };
@@ -561,6 +644,7 @@ function goView() {
 document.querySelectorAll('#f3-views .f3-btn').forEach(b => b.onclick = () => {
     view = b.dataset.v;
     document.querySelectorAll('#f3-views .f3-btn').forEach(o => o.classList.toggle('active', o === b));
+    if (view === 'mountains' || view === 'shade') setLayers({ terrain: true, sun: true, roof: true, solar: true, block: true, rays: view === 'mountains' });
     goView();
 });
 const zbar = document.getElementById('f3-rooms');
@@ -571,10 +655,31 @@ ZONES.forEach(([name, cx, sp], i) => {
     zbar.appendChild(b);
 });
 // ---- sun: real position for the chosen time of day -> light direction, shadows, and the irradiance on each roof slope ----
-// +X = north, +Z = east: the back/front roof slopes face west/east (as on the roof map). ponytail: add an offset here if the hall is rotated.
-const NORTH_OFFSET = 0, TILT_DEG = Math.atan2(RISE, half) * 180 / Math.PI;
-const sunMarker = new THREE.Mesh(new THREE.SphereGeometry(2.5, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffd34d }));
+// the hall's +X points to 307° (north-west, measured on the satellite picture), so the back/front roof slopes face south-west/north-east (as on the roof map)
+const FACING = [HALL_AZ - 90, HALL_AZ - 270], TILT_DEG = Math.atan2(RISE, half) * 180 / Math.PI;
+const sunMarker = new THREE.Mesh(new THREE.SphereGeometry(2.5, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffd34d, fog: false }));
 scene.add(sunMarker); LAYER.sun = sunMarker;
+// ---- mountains (layer 'terrain'): real relief to ~12 km; with it on the fog moves away, the sky is blue and the sun stands behind the peaks ----
+const yardFade = (() => { const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d'), q = g.createRadialGradient(128, 128, 72, 128, 128, 126);
+    q.addColorStop(0, '#fff'); q.addColorStop(1, '#000'); g.fillStyle = q; g.fillRect(0, 0, 256, 256); return new THREE.CanvasTexture(c); })();
+let TERRAIN = null, terrainAsked = false;
+const skyColor = new THREE.Color();
+function sky() { return skyColor.setHex(TERRAIN && layerOn('terrain') ? (dark ? 0x7fa3c7 : 0xa9c9ea) : dark ? 0x12161c : 0xe9eef4); }
+function applyTerrain() {
+    if (layerOn('terrain') && !terrainAsked) {
+        terrainAsked = true;
+        loadGltf(HALL3D.terrain).then(g => { TERRAIN = terrain(g); scene.add(TERRAIN); applyTerrain(); applySun(); }).catch(e => { terrainAsked = false; console.warn('hall3d:', e); });
+    }
+    const on = !!TERRAIN && layerOn('terrain');
+    if (TERRAIN) TERRAIN.visible = on;
+    document.getElementById('f3-credit').hidden = !on;
+    if (scene.fog) { scene.fog.near = on ? 2500 : 90; scene.fog.far = on ? 24000 : 330; }
+    if (yard) {                            // the photo yard melts into the real valley
+        const rad = on ? 110 : 400;
+        yard.geometry.dispose(); yard.geometry = new THREE.CircleGeometry(rad, 64); yard.material.map.repeat.setScalar(130 * rad / 400);
+        yard.material.transparent = on; yard.material.alphaMap = on ? yardFade : null; yard.material.needsUpdate = true; yard.renderOrder = -1;
+    }
+}
 // animated rays: a grid of dashed lines from the sun to each roof slope; the dashes run toward the roof, brightness follows the slope's irradiance
 const RAYS = [], RAYMAT = [0, 1].map(() => new THREE.LineDashedMaterial({ color: 0xffd34d, dashSize: 1.2, gapSize: 2.4, transparent: true, opacity: 0.6, depthWrite: false }));
 {
@@ -587,45 +692,92 @@ const RAYS = [], RAYMAT = [0, 1].map(() => new THREE.LineDashedMaterial({ color:
     } });
 }
 [roof, solar].forEach(g => g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }));
-const DFLT = { pos: sun.position.clone(), sun: sun.intensity, hemi: hemi.intensity, bg: scene.background.clone() };
-let SUN = null, DAY = [], nowMode = true, SOLAR_LIVE = null;
+const DFLT = { pos: sun.position.clone(), sun: sun.intensity, hemi: hemi.intensity };
+let SUN = null, DAY = [], LIT = [], sunDate = '', YEAR = null, nowMode = true, SOLAR_LIVE = null;
 function irradiance(az, alt, panelAz, tilt) {              // same formula as the roof map
     if (alt <= 0) return { f: 0, inc: 90 };
     const r = Math.PI / 180, c = Math.max(-1, Math.min(1, Math.cos(tilt * r) * Math.sin(alt * r) + Math.sin(tilt * r) * Math.cos(alt * r) * Math.cos((az - panelAz) * r)));
     return { f: Math.max(0, c), inc: Math.acos(c) * 180 / Math.PI };
 }
+// ---- what shades the panels right now: 5 points of every module are checked against the mountains and everything that stands on or near the roof ----
+let SHADE = null;                          // per slope {total, shaded: modules with a shaded point, light: part of the points in the sun, by: {what: modules}}
+const shadeMat = new THREE.MeshStandardMaterial({ color: 0x8b2f3c, metalness: 0.1, roughness: 0.5 });
+const CAUSE = { mountain: "{{ _('планината') }}", cap: "{{ _('шапката на покрива') }}", chimney: "{{ _('комина') }}", block: "{{ _('съседна сграда') }}" };
+function updateShade(v) {
+    SHADE = null; SOLARMESH.forEach(m => m.userData.shade = []);
+    if (!v || v.y <= 0) return;
+    const blocked = TERRAIN && layerOn('terrain') ? TERRAIN.userData.blocked : null;
+    SHADE = panelShade(SOLARMESH, [...roof.children.filter(o => o.userData.shade), ...layer('block').children.filter(o => o.isMesh)], v, { ...DIM, blocked, behind: !blocked && !sunFree() });
+}
+const shadeText = i => { const s = SHADE && SHADE[i]; return !s ? '' : s.shaded ? "{{ _('Засенчени панели') }}: " + s.shaded + ' / ' + s.total + ' (' + Object.entries(s.by).map(([c, n]) => CAUSE[c] + ' ' + n).join(', ') + ')' : "{{ _('Няма засенчени панели') }}"; };
+const sunFree = () => !SUN || SUN.alt <= 0 || (SHADE && TERRAIN && layerOn('terrain') ? SHADE.sunny : LIT.some(([a, b]) => SUN.m >= a && SUN.m < b));      // false = behind the mountain (without the mesh: the server's skyline table)
 function applySun() {
-    const on = layerOn('sun') && SUN;
+    const on = layerOn('sun') && SUN; let beam = 1;
     sunMarker.visible = !!on;
     document.getElementById('f3-sunbar').hidden = !layerOn('sun');
-    if (!on) { sun.position.copy(DFLT.pos); sun.intensity = DFLT.sun; hemi.intensity = DFLT.hemi; scene.background.copy(DFLT.bg); }
+    if (!on) { sun.position.copy(DFLT.pos); sun.intensity = DFLT.sun; hemi.intensity = DFLT.hemi; scene.background.copy(sky()); envLight(1); updateShade(null); if (TERRAIN) TERRAIN.userData.light(null); }
     else {
-        const a = (SUN.az + NORTH_OFFSET) * Math.PI / 180, h = SUN.alt * Math.PI / 180, up = SUN.alt > 0, k = Math.max(0, Math.sin(h));
-        const v = new THREE.Vector3(Math.cos(a) * Math.cos(h), Math.sin(h), Math.sin(a) * Math.cos(h));
-        sun.position.copy(sun.target.position).addScaledVector(v, 90); sunMarker.position.copy(sun.position);
-        sun.intensity = up ? Math.min(2.2, 0.15 + 2.2 * k) : 0; hemi.intensity = up ? 0.3 + 0.8 * k : 0.12;
-        scene.background.setHex(dark ? 0x12161c : 0xe9eef4).multiplyScalar(up ? 0.35 + 0.65 * Math.min(1, k * 3) : 0.3);
+        const v = sunVector(SUN.az, SUN.alt), up = SUN.alt > 0, k = Math.max(0, v.y);
+        sun.position.copy(sun.target.position).addScaledVector(v, 90);
+        const far = TERRAIN && layerOn('terrain');     // light and sun stand beyond the last mountain, so that the mountains really cover them
+        if (far) sun.position.copy(sun.target.position).addScaledVector(v, 13000);
+        sunMarker.position.copy(sun.target.position).addScaledVector(v, far ? 13000 : 90); sunMarker.scale.setScalar(far ? 70 : 1);
+        if (TERRAIN) TERRAIN.userData.light(v);
+        updateShade(v); beam = sunFree() ? 1 : 0;
+        envLight(up ? 0.3 + 0.35 * Math.min(1, k * 2) : 0.15);
+        sun.intensity = up && (beam || far) ? 0.6 + 2.6 * Math.min(1, k * 1.6) : 0; hemi.intensity = up ? 0.25 + 0.3 * k : 0.12;
+        scene.background.copy(sky()).multiplyScalar(up ? 0.35 + 0.65 * Math.min(1, k * 3) : 0.3);
         sunMarker.visible = up;
-        const f = [0, 1].map(i => irradiance(SUN.az, SUN.alt, i === 0 ? 270 : 90, TILT_DEG).f);
+        const f = [0, 1].map(i => beam * irradiance(SUN.az, SUN.alt, FACING[i], TILT_DEG).f);
+        SHADE && SHADE.forEach((s, i) => f[i] *= s.light > 0 ? 1 : 0);
         RAYMAT.forEach((m, i) => m.opacity = 0.15 + 0.75 * f[i]);
         RAYS.forEach(r => { const p = r.geo.attributes.position; p.setXYZ(0, r.tgt[0] + v.x * 60, r.tgt[1] + v.y * 60, r.tgt[2] + v.z * 60); p.needsUpdate = true; r.line.visible = f[r.i] > 0.02; });
     }
-    LAYER.rays.visible = !!on && SUN.alt > 0 && layerOn('rays');
-    document.getElementById('f3-sunpos').textContent = SUN ? ' ' + "{{ _('азимут') }}" + ' ' + Math.round(SUN.az) + '° · ' + "{{ _('височина') }}" + ' ' + Math.round(SUN.alt) + '°' : '';
+    ['wall', 'block'].forEach(k => layer(k).traverse(o => { if (o.isMesh) { o.castShadow = !!on; o.receiveShadow = true; } }));
+    { const c = sun.shadow.camera, f = sun.position.distanceTo(sun.target.position) + 170; if (c.far !== f) { c.far = f; c.near = Math.max(1, f - 13400); c.updateProjectionMatrix(); } }
+    LAYER.rays.visible = !!on && SUN.alt > 0 && !!beam && layerOn('rays');
+    document.getElementById('f3-sunpos').textContent = SUN ? ' ' + "{{ _('азимут') }}" + ' ' + Math.round(SUN.az) + '° · ' + "{{ _('височина') }}" + ' ' + Math.round(SUN.alt) + '°' + (SUN.alt > 0 && !beam ? ' · ⛰ ' + "{{ _('зад планината') }}" : '') : '';
     updateSolarCard();
 }
 function setSunMinute(m, exact) {
     const i = Math.min(Math.floor(m / 10), DAY.length - 2), a = DAY[i], b = DAY[i + 1], f = (m - a.m) / 10;
-    SUN = exact || { az: a.az + (b.az - a.az) * f, alt: a.alt + (b.alt - a.alt) * f };
+    SUN = exact ? { ...exact, m } : { m, az: a.az + (b.az - a.az) * f, alt: a.alt + (b.alt - a.alt) * f };
     document.getElementById('f3-sunmin').value = m;
-    document.getElementById('f3-suntime').textContent = String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(Math.round(m % 60)).padStart(2, '0');
-    applySun();
+    document.getElementById('f3-suntime').textContent = hm(m);
+    applySun(); drawSunYear();
 }
 function loadSun() {
-    fetch("{{ url_for('api_hall_sun') }}").then(r => r.json()).then(d => { DAY = d.day; if (nowMode) setSunMinute(d.now.m, d.now); else setSunMinute(Number(document.getElementById('f3-sunmin').value)); }).catch(() => { });
+    const want = nowMode ? '' : sunDate;
+    fetch("{{ url_for('api_hall_sun') }}" + (want ? '?date=' + want : '')).then(r => r.json()).then(d => {
+        if (want !== (nowMode ? '' : sunDate)) return;            // another date was picked meanwhile
+        DAY = d.day; LIT = d.lit; sunDate = d.date; document.getElementById('f3-sundate').value = d.date;
+        const sum = LIT.reduce((s, [a, b]) => s + b - a, 0);
+        document.getElementById('f3-sunlit').textContent = LIT.length ? "{{ _('Пряко слънце върху панелите') }}: " + LIT.map(([a, b]) => hm(a) + '–' + hm(b)).join(', ') + ' (' + Math.floor(sum / 60) + ' ' + "{{ _('ч') }}" + ' ' + sum % 60 + ' ' + "{{ _('мин') }}" + ')' : "{{ _('Няма пряко слънце този ден') }}";
+        if (nowMode) setSunMinute(d.now.m, d.now); else setSunMinute(Number(document.getElementById('f3-sunmin').value));
+    }).catch(() => { });
 }
 document.getElementById('f3-sunmin').oninput = e => { nowMode = false; if (DAY.length) setSunMinute(Number(e.target.value)); };
 document.getElementById('f3-sunnow').onclick = () => { nowMode = true; loadSun(); };
+document.getElementById('f3-sundate').onchange = e => { if (!e.target.value) return; nowMode = false; sunDate = e.target.value; loadSun(); };
+let playing = null;
+document.getElementById('f3-sunplay').onclick = e => {      // 10 minutes a second from sunrise (or from where the slider stands) to sunset
+    const b = e.currentTarget, stop = () => { clearInterval(playing); playing = null; b.textContent = '▶'; };
+    if (playing) return stop();
+    const up = DAY.filter(p => p.alt > 0); if (!up.length) return;
+    nowMode = false; b.textContent = '⏸';
+    let m = Number(document.getElementById('f3-sunmin').value);
+    if (m < up[0].m || m >= up[up.length - 1].m) m = up[0].m;
+    playing = setInterval(() => { if (++m > up[up.length - 1].m || nowMode || !layerOn('sun')) return stop(); setSunMinute(m); }, 100);
+};
+function drawSunYear() {
+    if (!layerOn('sun')) return;
+    if (!YEAR) { YEAR = []; fetch("{{ url_for('api_hall_sun_year') }}").then(r => r.json()).then(d => { YEAR = d.weeks; drawSunYear(); }).catch(() => { YEAR = null; }); }
+    drawYear(document.getElementById('f3-sunyear'), YEAR, sunDate, Number(document.getElementById('f3-sunmin').value));
+}
+document.getElementById('f3-sunyear').onclick = e => {
+    const p = pickSunYear(e.currentTarget, e, (sunDate || new Date().toISOString()).slice(0, 4));
+    nowMode = false; sunDate = p.date; document.getElementById('f3-sunmin').value = p.minute; loadSun();
+};
 loadSun(); setInterval(() => { if (nowMode && layerOn('sun')) loadSun(); }, 60000);
 
 // ---- solar details card (visible together with the solar layer); admins also get strings and live production ----
@@ -637,15 +789,16 @@ let byString = false;
 function updateSolarCard() {
     const box = document.getElementById('f3-solar'), vis = layerOn('solar') && SOLAR.slopes.length;
     box.hidden = !vis; if (!vis) return;
-    SOLARMESH.forEach(m => m.material = byString && IS_ADMIN ? (strMat[m.userData.item.string] || greyMat) : origCells);
+    SOLARMESH.forEach(m => m.material = byString && IS_ADMIN ? (strMat[m.userData.item.string] || greyMat) : m.userData.shade.length ? shadeMat : origCells);
     const add = (p, text, css) => { const d = document.createElement('div'); d.textContent = text; if (css) d.style.cssText = css; p.append(d); return d; };
     box.replaceChildren(); add(box, "☀ {{ _('Соларни панели') }}", 'font-weight:bold;margin-bottom:4px');
     SOLAR.slopes.slice(0, 2).forEach((panels, i) => {
         const inv = (SOLAR.inv || [])[i] || {}, sl = document.createElement('div'); sl.className = 'sl'; box.append(sl);
-        add(sl, (inv.name || "{{ _('Скат') }} " + (i + 1)) + ' · ' + (i === 0 ? "{{ _('запад') }}" : "{{ _('изток') }}"), 'font-weight:bold');
+        add(sl, (inv.name || "{{ _('Скат') }} " + (i + 1)) + ' · ' + (i === 0 ? "{{ _('югозапад') }}" : "{{ _('североизток') }}"), 'font-weight:bold');
         add(sl, panels.length + ' ' + "{{ _('модула') }}" + (inv.model ? ' ' + inv.model : '') + (inv.watt ? ' · ' + (panels.length * inv.watt / 1000).toFixed(1) + ' kWp' : '') + ' · ' + (panels.length * SOLAR.l * SOLAR.w).toFixed(0) + ' м²');
-        if (SUN) { const r = irradiance(SUN.az, SUN.alt, i === 0 ? 270 : 90, TILT_DEG);
-            add(sl, SUN.alt <= 0 ? "{{ _('Няма пряка светлина (нощ)') }}" : "{{ _('Огряване') }}: " + Math.round(r.f * 100) + '% · ' + "{{ _('ъгъл на падане') }}" + ' ' + Math.round(r.inc) + '°'); }
+        if (SUN) { const r = irradiance(SUN.az, SUN.alt, FACING[i], TILT_DEG);
+            add(sl, SUN.alt <= 0 ? "{{ _('Няма пряка светлина (нощ)') }}" : !sunFree() ? "⛰ {{ _('Слънцето е зад планината - само разсеяна светлина') }}" : "{{ _('Огряване') }}: " + Math.round(r.f * 100) + '% · ' + "{{ _('ъгъл на падане') }}" + ' ' + Math.round(r.inc) + '°');
+            if (SUN.alt > 0 && sunFree() && SHADE) add(sl, shadeText(i), SHADE[i].shaded ? 'color:#e0566a' : ''); }
         const live = SOLAR_LIVE && SOLAR_LIVE.inverters && SOLAR_LIVE.inverters[inv.id];
         if (IS_ADMIN && live) add(sl, live.online ? "{{ _('Мощност сега') }}: " + live.power + ' W · ' + "{{ _('днес') }}" + ' ' + live.today_kwh + ' kWh · ' + "{{ _('месец') }}" + ' ' + live.month_kwh + ' kWh' : "{{ _('Инверторът не отговаря') }}", 'font-weight:bold');
         if (IS_ADMIN) {                                  // strings of this slope with panel count and live power
@@ -670,7 +823,7 @@ setInterval(pollSolar, 5000);
 const LAYER_DEFS = [
     ["{{ _('Сграда') }}", [['wall', "{{ _('Стени') }}"], ['window', "{{ _('Прозорци') }}"], ['door', "{{ _('Врати') }}"], ['stairs', "{{ _('Стълби') }}"],
                            ['block', "{{ _('Съседни сгради') }}"], ['floor', "{{ _('Подова настилка') }}"], ['room', "{{ _('Помещения') }}"], ['roomair', "{{ _('Въздух: оцветяване по температура') }}"], ['fixture', "{{ _('Обзавеждане') }}"]]],
-    ["{{ _('Имоти') }}", [['parcel', "{{ _('Граници на имотите (кадастър)') }}"]]],
+    ["{{ _('Имоти') }}", [['terrain', "{{ _('Планини около цеха') }}"], ['parcel', "{{ _('Граници на имотите (кадастър)') }}"]]],
     ["{{ _('Оборудване') }}", [['machine', "{{ _('Машини и инвентар') }}"], ['equip', "{{ _('Инвертори, батерии, табла') }}"],
                               ['network', "{{ _('Мрежови устройства (суичове, рутери)') }}"], ['cam', "{{ _('Камери и зрително поле') }}"], ['detect', "{{ _('Открити обекти (хора, коли)') }}"], ['iot', "{{ _('IoT: сензори, конвектори, измерватели') }}"]]],
     ...(IS_ADMIN ? [["{{ _('Връзки (анимирани)') }}", [['links_power', "{{ _('Ел. връзки: табла, инвертори, батерии, машини') }}"], ['links_data', "{{ _('Мрежови връзки и комуникации') }}"],
@@ -693,7 +846,8 @@ function applyLayer(k) {
     const cb = document.querySelector('#f3-layers input[data-k="' + k + '"]'); if (cb) cb.checked = v;
     if ((k === 'solar' || k === 'links_dc') && v && !SOLAR_LIVE) pollSolar();      // first values right away
     if (k === 'roomair') dispatchEvent(new Event('halllive'));      // the plan repaints its rooms
-    if (k === 'sun' || k === 'rays') applySun(); else if (k === 'solar') updateSolarCard();
+    if (k === 'terrain') { applyTerrain(); applySun(); }
+    if (k === 'sun' || k === 'rays') { applySun(); if (k === 'sun') drawSunYear(); } else if (k === 'solar') updateSolarCard();
 }
 function setLayers(map) {                 // map: key -> bool (keys left out are unchanged)
     Object.assign(layerState, map);
@@ -713,7 +867,7 @@ function setLayers(map) {                 // map: key -> bool (keys left out are
     });
     const g = document.createElement('div'), l = document.createElement('label'), c = document.createElement('input');
     c.type = 'checkbox'; c.id = 'f3-wallsolid';
-    c.onchange = () => { wallOpacity = c.checked ? 1 : 0.35; wallMats.forEach(m => { m.opacity = wallOpacity; m.depthWrite = c.checked; m.needsUpdate = true; }); };
+    c.onchange = () => { wallOpacity = c.checked ? 1 : 0.35; };
     l.append(c, " {{ _('Плътни стени (не прозрачни)') }}"); g.append(l); box.append(g);
     const ag = document.createElement('div'), al = document.createElement('label'), ar = document.createElement('input');
     ar.type = 'range'; ar.min = 0.05; ar.max = 0.9; ar.step = 0.05; ar.value = AIR_OP; ar.style.cssText = 'width:100%';
@@ -841,12 +995,12 @@ renderer.domElement.addEventListener('pointerup', e => {
     info.replaceChildren();
     const add = (tag, text, style) => { const e = document.createElement(tag); e.textContent = text; if (style) e.style.cssText = style; info.append(e); return e; };
     if (m.solarPanel) {                              // one solar module
-        const inv = (SOLAR.inv || [])[m.slope] || {}, r = SUN && irradiance(SUN.az, SUN.alt, m.slope === 0 ? 270 : 90, TILT_DEG);
+        const inv = (SOLAR.inv || [])[m.slope] || {}, r = SUN && irradiance(SUN.az, SUN.alt, FACING[m.slope], TILT_DEG);
         add('b', "{{ _('Соларен панел') }}"); add('div', (inv.name || '') + ' · ' + "{{ _('ред') }}" + ' ' + m.row + ', ' + "{{ _('колона') }}" + ' ' + m.col, 'font-size:0.85rem');
         if (inv.model) add('div', inv.model + (inv.watt ? ' · ' + inv.watt + ' W' : '') + ' · ' + (SOLAR.l * 1000).toFixed(0) + '×' + (SOLAR.w * 1000).toFixed(0) + ' mm', 'font-size:0.85rem');
         if (IS_ADMIN) { const l = SOLAR_LIVE && SOLAR_LIVE.strings && SOLAR_LIVE.strings[inv.id + '-' + m.string];
             add('div', m.string ? "{{ _('Стринг') }} " + m.string + (l ? ' · ' + l.power + ' W · ' + l.voltage + ' V · ' + l.current + ' A' : '') : "{{ _('Без стринг') }}", 'font-size:0.85rem'); }
-        if (r) add('div', "{{ _('Огряване') }}: " + Math.round(r.f * 100) + '%', 'font-size:0.85rem');
+        if (r) add('div', sunFree() ? "{{ _('Огряване') }}: " + Math.round(r.f * 100) + '%' : "⛰ {{ _('Слънцето е зад планината - само разсеяна светлина') }}", 'font-size:0.85rem');
         info.style.display = 'block';
         return;
     }
@@ -970,6 +1124,9 @@ setMode(location.hash.slice(1) || '{{ initial }}');
         controls.target.lerpVectors(anim.fromT, anim.toT, k);
         if (anim.t === 1) anim = null;
     }
+    updateCutaway();
+    const near = Math.max(0.1, Math.min(5, camera.position.distanceTo(controls.target) / 200));       // keeps the depth buffer sharp with mountains 12 km away
+    if (Math.abs(near - camera.near) > camera.near * 0.2) { camera.near = near; camera.updateProjectionMatrix(); }
     const now = performance.now() / 1000;
     if (LAYER.rays.visible) RAYMAT.forEach(m => m.dashOffset = -(now * 5) % 3.6);       // dashes travel from the sun toward the roof
     FLOW.forEach(({ mat, base, l }) => {                      // flow speed follows live power at the receiving end; idle (0 W) links crawl

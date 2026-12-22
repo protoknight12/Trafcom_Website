@@ -3399,7 +3399,8 @@ HALL_ACC_SEED = {n: (3.5, 0.7, 0.8, 'left', 'Прътоподавател') for 
 HALL_MODELS = {'vmc': 'Вертикален обработващ център', 'lathe': 'Струг / обработващ център', 'bar_lathe': 'Струг с прътоподавател',
                'dmu': 'DMG DMU 75 (с тъмен шкаф и стружкоотвод)', 'laser': 'Лазер за ламарина', 'laser_cabin': 'Лазер със затворена кабина', 'robot': 'Робот манипулатор', 'robot_green': 'Робот манипулатор (зелен)', 'sheet_lift': 'Вакуумен подемник LS3015 за листове, Г-образен (300 кг)', 'press': 'Абкант', 'compressor': 'Компресор', 'dark_box': 'Голяма тъмна машина', 'box': 'Кутия'}
 HALL_FIXTURE_MODELS = {'extinguishers': 'Пожарогасители', 'hose_reel': 'Барабан за въздух', 'tool_cart': 'Работна количка',
-                       'armchair': 'Фотьойл', 'drill_press': 'Колонна бормашина', 'tv': 'Телевизор', 'locker': 'Метален шкаф', 'shelf': 'Стелаж'}
+                       'armchair': 'Фотьойл', 'drill_press': 'Колонна бормашина', 'tv': 'Телевизор', 'locker': 'Метален шкаф', 'shelf': 'Стелаж',
+                       'desk': 'Бюро', 'stool': 'Табуретка', 'counter': 'Кухненски плот', 'sink': 'Мивка', 'toilet': 'Тоалетна'}
 HALL_LOOK_SEED = {1: ('dmu', 0), 2: ('lathe', 0), 3: ('bar_lathe', 270), 4: ('bar_lathe', 0), 5: ('bar_lathe', 90),
                   6: ('bar_lathe', 0), 7: ('vmc', 0)}
 
@@ -6783,7 +6784,7 @@ def order_missing_items(order):
     return shortfalls
 
 
-from functools import wraps
+from functools import lru_cache, wraps
 
 
 def role_required(roles):
@@ -10486,16 +10487,31 @@ HALL_EQUIPMENT_DEFAULTS = {'panel': (0.8, 0.25, 1.2, 1.4), 'convector': (1.0, 0.
 @login_required
 @limiter.exempt
 def api_hall_sun():
-    """Sun position (compass azimuth, altitude in degrees) now and every 10 minutes of today (local time) for the 3D map's sun lighting."""
+    """Sun position (compass azimuth, altitude in degrees; hz = height of the skyline there) now and every 10 minutes of ?date= (default
+    today, local time), plus the sunlit periods of that day (minutes, _sun_lit_periods()), for the 3D map's sun lighting."""
     now = datetime.now()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        d = datetime.strptime(request.args.get('date', ''), '%Y-%m-%d')
+        if abs(d.year - now.year) <= 10:
+            start = d
+    except ValueError:
+        pass
 
     def pos(local):
-        p = _sun_position(datetime.utcfromtimestamp(local.timestamp()))
-        return {'az': round(p['azimuth'], 1), 'alt': round(p['altitude'], 1)}
+        p = _sun_at_local(local)
+        return {'az': round(p['azimuth'], 1), 'alt': round(p['altitude'], 1), 'hz': round(_horizon_altitude(p['azimuth']), 1)}
 
-    return jsonify({'now': dict(pos(now), m=now.hour * 60 + now.minute),
+    return jsonify({'now': dict(pos(now), m=now.hour * 60 + now.minute), 'date': start.strftime('%Y-%m-%d'), 'lit': _sun_lit_periods(start)[1],
                     'day': [dict(pos(start + timedelta(minutes=m)), m=m) for m in range(0, 1441, 10)]})
+
+
+@app.route('/api/hall/sun/year')
+@login_required
+@limiter.exempt
+def api_hall_sun_year():
+    """One row per week of this year for the 3D map's year chart: daylight and direct-sun periods in minutes of the local day."""
+    return jsonify({'weeks': _sun_year(datetime.now().year)})
 
 
 def _hall_auto_place(keep=False, only=None):
@@ -33098,6 +33114,57 @@ def _sun_position(dt_utc, lat_deg=SITE_LATITUDE, lon_deg=SITE_LONGITUDE):
     return {'azimuth': azimuth, 'altitude': math.degrees(altitude)}
 
 
+def _sun_at_local(local):
+    return _sun_position(datetime.utcfromtimestamp(local.timestamp()))
+
+
+@lru_cache(maxsize=1)
+def _horizon():
+    """Height of the mountain skyline seen from the roof, degrees, one value per half degree of azimuth from north
+    (static/hall3d/horizon.json, made with the 3D map's mountains by blender/build_terrain.py). No file = a flat horizon."""
+    try:
+        with open(os.path.join(app.static_folder, 'hall3d', 'horizon.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return [0.0] * 720
+
+
+def _horizon_altitude(azimuth):
+    hz, k = _horizon(), azimuth * 2
+    i = int(k)
+    return hz[i % len(hz)] + (hz[(i + 1) % len(hz)] - hz[i % len(hz)]) * (k - i)
+
+
+def _sun_lit_periods(start, step=5):
+    """(daylight, direct sun) periods of the local day beginning at `start`, each [[from, to], ...] in minutes: the sun above the flat
+    horizon, and above the mountains too. Crossings are interpolated between the samples; clouds and near trees are not known."""
+    mins = range(0, 1441, step)
+    pos = [_sun_at_local(start + timedelta(minutes=m)) for m in mins]
+
+    def above(values):
+        out = []
+        for m, a, b in zip(mins, values, values[1:]):
+            if (a > 0) != (b > 0):
+                x = round(m + step * a / (a - b))
+                if b > 0:
+                    out.append([x, 1440])
+                elif out:
+                    out[-1][1] = x
+        return [p for p in out if p[1] > p[0]]
+
+    return above([p['altitude'] for p in pos]), above([p['altitude'] - _horizon_altitude(p['azimuth']) for p in pos])
+
+
+@lru_cache(maxsize=2)
+def _sun_year(year):
+    weeks = []
+    for w in range(53):
+        day = datetime(year, 1, 1) + timedelta(days=7 * w)
+        light, lit = _sun_lit_periods(day, 10)
+        weeks.append({'date': day.strftime('%Y-%m-%d'), 'day': light, 'lit': lit})
+    return weeks
+
+
 def _sun_rise_set(dt_local_naive):
     """
     Returns (sunrise, sunset, path):
@@ -33171,7 +33238,10 @@ def admin_solar_roof():
     for inv in inverters:
         panels_by_inverter[inv.id] = SolarPanel.query.filter_by(inverter_device_id=inv.id) \
             .order_by(SolarPanel.row, SolarPanel.col).all()
-    return render_template('admin_solar_roof.html', inverters=inverters, panels_by_inverter=panels_by_inverter,
+    model = next((i.panel_model for i in reversed(inverters) if i.panel_model), None)
+    roof = {'l': model.length_mm / 1000 if model else 2.278, 'w': model.width_mm / 1000 if model else 1.134,       # for static/js/sun_shade.js
+            'blocks': [[s.x, s.z, s.width, s.depth, s.elevation or 0, s.height] for s in _hall_shapes() if s.kind == 'block']}
+    return render_template('admin_solar_roof.html', inverters=inverters, panels_by_inverter=panels_by_inverter, roof=roof,
                            site_lat=SITE_LATITUDE, site_lon=SITE_LONGITUDE, active_page='admin_solar_roof')
 
 
@@ -33224,6 +33294,7 @@ def admin_solar_roof_data():
     sun_info = {
         'azimuth': round(sun_now['azimuth'], 1), 'altitude': round(sun_now['altitude'], 1),
         'is_day': sun_now['altitude'] > -0.833, 'sunrise': sunrise, 'sunset': sunset, 'path': sun_path,
+        'shaded': 0 < sun_now['altitude'] <= _horizon_altitude(sun_now['azimuth']),        # behind the mountain
     }
     return jsonify({'ts': datetime.now().strftime('%H:%M:%S'), 'strings': strings,
                     'inverters': inverter_summaries, 'sun': sun_info})

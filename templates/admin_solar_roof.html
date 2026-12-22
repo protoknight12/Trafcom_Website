@@ -71,7 +71,7 @@
            into the same rotated frame as the compass/map - see
            updateSunSimulation()) and whose opacity tracks the cosine-law
            irradiance factor for that slope's assumed tilt/facing (12deg,
-           270/90deg - user-confirmed, not measured). Sits ABOVE the panel
+           217/37deg - measured on the satellite picture). Sits ABOVE the panel
            grid (unlike the satellite photo, which sits behind it) so the
            "light" visibly falls across the panels rather than only peeking
            through the gaps. pointer-events:none keeps selection/tooltips
@@ -241,7 +241,20 @@
         .solar-compare-row .scr-bar-track { flex: 1; height: 14px; background-color: var(--bg-input); border-radius: 4px; overflow: hidden; }
         .solar-compare-row .scr-bar-fill { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
         .solar-compare-row .scr-bar-value { width: 70px; flex-shrink: 0; text-align: right; font-size: 0.78rem; font-weight: 700; }
+        /* sun bar: date + time -> which panels are shaded and by what (static/js/sun_shade.js, the same calculation as the 3D map) */
+        .roof-sunbar { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; margin: 12px 0; padding: 10px 14px; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-size: 0.85rem; }
+        .roof-sunbar input[type=range] { flex: 1 1 240px; min-width: 0; }
+        .roof-sunbar .full { flex-basis: 100%; }
+        .roof-sunbar canvas { width: 100%; height: 110px; cursor: pointer; }
+        .roof-sunbar .sw { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 10px; border-radius: 2px; }
+        .panel-cell.shaded::after { content: ''; position: absolute; inset: -2px; background: rgba(139, 47, 60, 0.82); border-radius: 2px; pointer-events: none; }
+        .roof-obj { position: absolute; background: var(--text-muted); color: var(--bg-surface); font-size: 0.7rem; display: flex; align-items: center; justify-content: center; border-radius: 2px; opacity: 0.85; pointer-events: none; }
     </style>
+    <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+    </script>
 </head>
 <body>
 {% include 'partials/navbar.html' %}
@@ -340,6 +353,18 @@
         </form>
 
         {% if inverters %}
+        <div class="roof-sunbar" id="roofSunbar">
+            <b>☀ Слънце и сенки</b>
+            <button type="button" class="btn-secondary" id="rsPlay" title="Пусни деня: сенките се движат" aria-label="Пусни деня: сенките се движат">▶</button>
+            <input type="range" id="rsMin" min="0" max="1439" step="1" aria-label="Час">
+            <span id="rsTime"></span>
+            <input type="date" id="rsDate" aria-label="Дата">
+            <button type="button" class="btn-secondary" id="rsNow">Сега</button>
+            <span id="rsPos" class="full" style="color: var(--text-muted);"></span>
+            <span id="rsLit" class="full"></span>
+            <canvas id="rsYear" title="Клик = избор на дата и час"></canvas>
+            <span class="full text-small"><i class="sw" style="background:#fbbf24; margin-left:0;"></i>пряко слънце върху панелите <i class="sw" style="background:#64748b;"></i>зад планината <i class="sw" style="background:#8b2f3c;"></i>засенчен панел &middot; ред Р1 е до билото, Р5 - до стряхата</span>
+        </div>
         <div class="roof-map-stage" id="roofMapStage">
             <div class="roof-sat-bg" id="roofSatBg">
                 <!-- Deliberately NOT the "?q=...&output=embed" shorthand - that
@@ -627,7 +652,7 @@
             if (lastSun) {
                 var irr = irradianceFactor(lastSun.azimuth, lastSun.altitude, slopeFacingDeg(invId), getRoofTiltDeg());
                 html += '<div class="rt-row">Покритие от слънчева радиация <span>' +
-                    (lastSun.altitude <= 0 ? 'няма (нощ)' : Math.round(irr.factor * 100) + '%') + '</span></div>';
+                    (lastSun.altitude <= 0 ? 'няма (нощ)' : cell.dataset.shade ? 'засенчен: ' + cell.dataset.shade : lastSun.shaded ? 'слънцето е зад планината' : Math.round(irr.factor * 100) + '%') + '</span></div>';
             }
             tooltip.innerHTML = html;
             tooltip.style.display = 'block';
@@ -862,9 +887,9 @@
     // whose opacity tracks the standard cosine-law irradiance factor for a
     // tilted flat plate: cos(theta) = cos(tilt)*sin(altitude) +
     // sin(tilt)*cos(altitude)*cos(sun_azimuth - panel_azimuth). Tilt and
-    // facing direction are the user's own estimates (first slope on screen
-    // faces West/270deg, second faces East/90deg, a standard duo-pitch
-    // roof) - not measured, so treat the numbers as indicative, not a
+    // facing direction: tilt is the user's own estimate, facing is off the satellite picture (first slope on screen
+    // faces south-west/217deg, second faces north-east/37deg, a standard duo-pitch
+    // roof), so treat the numbers as indicative, not a
     // certified yield calculation. Tilt itself is editable - lives in the
     // panel toolbar above (roofTiltInput/-Label/-Display) gated by the SAME
     // editMode lock as string assignment, rather than always-open, since
@@ -927,7 +952,7 @@
 
     function slopeFacingDeg(invId) {
         var idx = invIdsInOrder.indexOf(invId);
-        return idx === 1 ? 90 : 270;
+        return idx === 1 ? 37 : 217;
     }
     function irradianceFactor(sunAzimuthDeg, sunAltitudeDeg, panelAzimuthDeg, panelTiltDeg) {
         if (sunAltitudeDeg <= 0) return { factor: 0, incidenceDeg: 90 };
@@ -947,6 +972,7 @@
     var lastSun = null;
     function updateSunSimulation(sun) {
         if (!sun) return;
+        if (window.roofShade) sun = window.roofShade(sun);        // adds which panels are shaded (module script at the end)
         lastSun = sun;
         var screenAngle = sun.azimuth + currentMapRotationDeg();
         invIdsInOrder.forEach(function (id) {
@@ -955,14 +981,15 @@
             var outer = document.querySelector('.slope-sun-rays[data-inv="' + id + '"]');
             var inner = outer && outer.querySelector('.slope-sun-rays-inner');
             if (outer && inner) {
-                outer.style.opacity = sun.altitude > 0 ? (0.12 + r.factor * 0.8).toFixed(2) : 0;
+                outer.style.opacity = sun.altitude > 0 && !sun.shaded ?(0.12 + r.factor * 0.8).toFixed(2) : 0;
                 inner.style.transform = 'translate(-50%, -50%) rotate(' + screenAngle + 'deg)';
             }
             var readout = document.querySelector('.sun-readout[data-inv="' + id + '"]');
             if (readout) {
                 readout.textContent = sun.altitude <= 0
                     ? '☀ няма пряка светлина (нощ)'
-                    : '☀ ' + Math.round(r.factor * 100) + '% огряване · ъгъл на падане ' + Math.round(r.incidenceDeg) + '°';
+                    : sun.shaded ? '⛰ слънцето е зад планината - само разсеяна светлина'
+                    : '☀ ' + Math.round(r.factor * 100) + '% огряване · ъгъл на падане ' + Math.round(r.incidenceDeg) + '°' + (sun.shade ? ' · ' + sun.shade[id] : '');
             }
         });
     }
@@ -988,10 +1015,11 @@
                     solarSparkValue.textContent = totalPower + ' W';
                     drawSolarSpark(solarHistory);
                 }
-                if (data.sun) { renderSunCompass(data.sun); updateSunSimulation(data.sun); }
+                if (data.sun) { renderSunCompass(data.sun); if (!window.roofSunManual) updateSunSimulation(data.sun); }
             })
             .catch(function () {});
     }
+    window.roofSunUpdate = updateSunSimulation;
     startPoll(pollStrings, 10000);
     updateMpptBorders();
 
@@ -1141,5 +1169,78 @@
 })();
 </script>
 
+{% if inverters %}
+<script type="module">
+// Sun bar + shaded panels: the same calculation as the 3D map (/factory3d), done here on an invisible copy of the roof in metres.
+import * as THREE from 'three';
+import { loadGltf } from "{{ url_for('static', filename='js/hall_models.js') }}";
+import { terrain } from "{{ url_for('static', filename='js/hall_terrain.js') }}";
+import { sunVector, slopeGroup, modulePos, solarX, roofCasters, panelShade, hm, drawSunYear, pickSunYear } from "{{ url_for('static', filename='js/sun_shade.js') }}";
+
+const ROOF = {{ roof|tojson }}, DIM = { W: 56, D: 12, H: 5, l: ROOF.l, w: ROOF.w }, $ = id => document.getElementById(id);
+const CAUSE = { mountain: 'планината', cap: 'шапката на покрива', chimney: 'комина', block: 'съседна сграда' };
+const mods = [], ids = [], PX = 48 / DIM.l;                  // PX = screen pixels per metre at 100 % (a cell with its gap is 48 px and one module long)
+const zoomed = m => 'calc(' + (m * PX).toFixed(1) + 'px * var(--roof-zoom, 1))';
+document.querySelectorAll('.roof-slope').forEach((el, i) => {
+    if (i > 1) return;
+    ids[i] = el.dataset.inverterId;
+    const g = slopeGroup(i, DIM);
+    el.querySelectorAll('.roof-cells').forEach(row => { let end = 0; row.querySelectorAll('.panel-cell').forEach(c => {
+        const r = Number(c.dataset.row), k = Number(c.dataset.col), o = new THREE.Object3D(), x = solarX(i === 0, r, k, DIM.l);
+        o.position.copy(modulePos(i, r, k, DIM)); o.userData = { slope: i, cell: c }; g.add(o); mods.push(o);
+        if (x - end > 0.05) c.style.marginLeft = zoomed(x - end);          // the real gaps between the fields
+        end = x + DIM.l;
+    }); });
+    const grid = el.querySelector('.roof-grid'), obj = (x, w, name, css) => { const d = document.createElement('div'); d.className = 'roof-obj'; d.textContent = name; d.title = name;
+        d.style.cssText = 'left:calc(30px + ' + (2 + x * PX).toFixed(1) + 'px * var(--roof-zoom, 1));width:' + zoomed(w) + ';' + css; grid.append(d); };
+    grid.style.position = 'relative';
+    if (i === 0) obj(38.9, 4.5, 'шапка', 'top:0;bottom:0'); else obj(38.5, 0.45, '', 'top:-6px;height:' + zoomed(0.45) + ';border-radius:50%');
+});
+const casters = [...roofCasters(DIM), ...ROOF.blocks.map(([x, z, w, d, y, h]) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d)); m.position.set(x + w / 2, y + h / 2, z + d / 2); return m; })];
+let MOUNT = null, DAY = [], LIT = [], date = '', now = true, YEAR = [], playing = null;
+
+window.roofShade = sun => {
+    const up = sun.altitude > 0, res = up ? panelShade(mods, casters, sunVector(sun.azimuth, sun.altitude), { ...DIM, blocked: MOUNT, behind: !MOUNT && !!sun.shaded }) : null, text = {};
+    mods.forEach(m => { const why = res ? m.userData.shade.map(c => CAUSE[c]).join(', ') : ''; m.userData.cell.classList.toggle('shaded', !!why); m.userData.cell.dataset.shade = why; });
+    if (res) ids.forEach((id, i) => { const s = res[i]; text[id] = s.shaded ? 'засенчени ' + s.shaded + ' от ' + s.total + ' (' + Object.entries(s.by).map(([c, n]) => CAUSE[c] + ' ' + n).join(', ') + ')' : 'няма засенчени панели'; });
+    return { ...sun, shaded: res ? !res.sunny : false, shade: res ? text : null };
+};
+function show(m, exact) {
+    const i = Math.min(Math.floor(m / 10), DAY.length - 2), a = DAY[i], b = DAY[i + 1], f = (m - a.m) / 10, p = exact || { az: a.az + (b.az - a.az) * f, alt: a.alt + (b.alt - a.alt) * f };
+    $('rsMin').value = m; $('rsTime').textContent = hm(m);
+    $('rsPos').textContent = 'азимут ' + Math.round(p.az) + '° · височина ' + Math.round(p.alt) + '°' + (now ? '' : ' · показва се избраният час, не текущият');
+    window.roofSunManual = !now;
+    window.roofSunUpdate({ azimuth: p.az, altitude: p.alt, shaded: p.alt > 0 && !LIT.some(([x, y]) => m >= x && m < y) });
+    drawSunYear($('rsYear'), YEAR, date, m);
+}
+function load() {
+    const want = now ? '' : date;
+    return fetch("{{ url_for('api_hall_sun') }}" + (want ? '?date=' + want : '')).then(r => r.json()).then(d => {
+        if (want !== (now ? '' : date)) return;                            // another date was picked meanwhile
+        DAY = d.day; LIT = d.lit; date = d.date; $('rsDate').value = date;
+        const sum = LIT.reduce((s, [a, b]) => s + b - a, 0);
+        $('rsLit').textContent = LIT.length ? 'Пряко слънце върху панелите: ' + LIT.map(([a, b]) => hm(a) + '–' + hm(b)).join(', ') + ' (' + Math.floor(sum / 60) + ' ч ' + sum % 60 + ' мин)' : 'Няма пряко слънце този ден';
+        if (now) show(d.now.m, d.now); else show(Number($('rsMin').value));
+    }).catch(() => { });
+}
+$('rsMin').oninput = e => { now = false; if (DAY.length) show(Number(e.target.value)); };
+$('rsDate').onchange = e => { if (!e.target.value) return; now = false; date = e.target.value; load(); };
+$('rsNow').onclick = () => { now = true; load(); };
+$('rsYear').onclick = e => { const p = pickSunYear(e.currentTarget, e, (date || new Date().toISOString()).slice(0, 4)); now = false; date = p.date; $('rsMin').value = p.minute; load(); };
+$('rsPlay').onclick = e => {                                               // 10 minutes a second, from sunrise or from where the slider stands
+    const b = e.currentTarget, stop = () => { clearInterval(playing); playing = null; b.textContent = '▶'; }, up = DAY.filter(p => p.alt > 0);
+    if (playing) return stop();
+    if (!up.length) return;
+    const last = up[up.length - 1].m; let m = Number($('rsMin').value); if (m < up[0].m || m >= last) m = up[0].m;
+    now = false; b.textContent = '⏸';
+    playing = setInterval(() => { if (++m > last || now) return stop(); show(m); }, 100);
+};
+load(); setInterval(() => { if (now && !document.hidden) load(); }, 60000);
+new ResizeObserver(() => drawSunYear($('rsYear'), YEAR, date, Number($('rsMin').value))).observe($('roofSunbar'));
+fetch("{{ url_for('api_hall_sun_year') }}").then(r => r.json()).then(d => { YEAR = d.weeks; drawSunYear($('rsYear'), YEAR, date, Number($('rsMin').value)); }).catch(() => { });
+// without the relief the page still knows from the server when the sun is behind the mountain, only not panel by panel
+loadGltf("{{ url_for('static', filename='hall3d/terrain.glb') }}").then(g => { MOUNT = terrain(g).userData.blocked; if (DAY.length) show(Number($('rsMin').value)); }).catch(e => console.warn('terrain:', e));
+</script>
+{% endif %}
 </body>
 </html>

@@ -1,6 +1,31 @@
 // Procedural models + textures for the /factory3d hall scene. Every builder fills a THREE.Group whose
 // origin is the centre of the footprint on the floor, front = +Z; w = X extent, d = Z extent, h = height (m).
+// The realistic models come from static/hall3d/hall.glb (made in Blender, see blender/build_hall_models.py), loaded once by
+// loadModels(); the box-and-cylinder builders below are the fallback for a key the file does not have or when it did not load.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+
+const GLB = {};                                                // 'machine:vmc' / 'equip:panel' / 'fixture:tv' / 'acc:bar' -> node
+export async function loadGltf(url) {
+    const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
+    const gltf = await new GLTFLoader().setDRACOLoader(draco).loadAsync(url);
+    draco.dispose();
+    return gltf;
+}
+export async function loadModels(url) {
+    const gltf = await loadGltf(url);
+    gltf.scene.children.forEach(n => { if (n.userData.dim) GLB[n.userData.name || n.name] = n; });
+}
+const UNIFORM = ['machine:sheet_lift', 'machine:robot_stand']; // keep their proportions, scaled by height only
+function glb(key, w, d, h) {                                   // copy of a loaded model stretched to w x d x h, null when there is none
+    const src = GLB[key];
+    if (!src) return null;
+    const [w0, d0, h0] = src.userData.dim, g = new THREE.Group(), o = src.clone(true);
+    if (UNIFORM.includes(key)) o.scale.setScalar(h / h0); else o.scale.set(w / w0, h / h0, d / d0);
+    g.add(o);
+    return g;
+}
 
 const std = (color, o = {}) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.6, metalness: 0.15 }, o));
 export const MAT = {
@@ -241,6 +266,11 @@ const FIXTURE = {
         [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => box(g, 0.05, h, 0.05, sx * (w / 2 - 0.03), 0, sz * (d / 2 - 0.03), MAT.steel));
         for (let y = 0.1; y < h; y += h / 4) box(g, w, 0.04, d, 0, y, 0, MAT.grey);
     },
+    desk(g, w, d, h) { box(g, w, h, d, 0, 0, 0, MAT.wood); },
+    stool(g, w, d, h) { box(g, w, h, d, 0, 0, 0, MAT.wood); },
+    counter(g, w, d, h) { box(g, w, h, d, 0, 0, 0, MAT.wood); },
+    sink(g, w, d, h) { box(g, w, h, d, 0, 0, 0, MAT.white); },
+    toilet(g, w, d, h) { box(g, w, h, d, 0, 0, 0, MAT.white); },
 };
 export const FIXTURE_MODELS = Object.keys(FIXTURE);
 
@@ -249,13 +279,23 @@ function make(table, name, w, d, h) {
     (table[name] || table.box || (() => {}))(g, w, d, h);
     return g;
 }
-export const buildMachine = (model, w, d, h) => make(MACHINE, model, w, d, h);
+// The shop's own machines have a model of their own (blender/shop_machines.py), picked by the machine's name: [generic model, name, own model].
+const LOOKS = [
+    [/^vmc$/, /robodrill|fanuc/i, 'robodrill'], [/^vmc$/, /hurco/i, 'hurco'],
+    [/lathe$/, /twin/i, 'twin42'], [/lathe$/, /benzinger/i, 'benzinger'], [/lathe$/, /star|kjr/i, 'star_kjr'],
+    [/^laser/, /eckert/i, 'eckert'], [/^laser/, /aore|harris|pg ?3015|ph ?3015/i, 'aore'], [/^laser/, /csf|700 ?w/i, 'csf_laser'],
+    [/^press$/, /ad-?r/i, 'press_adr'], [/^press$/, /ad-?es/i, 'press_ades'], [/^robot_green$/, /lt1500/i, 'robot_stand'],
+];
+export const machineLook = (model, name) => (LOOKS.find(([m, n]) => m.test(model) && n.test(name || '')) || [])[2] || model;
+export const buildMachine = (model, w, d, h, name) => glb('machine:' + machineLook(model, name), w, d, h) || glb('machine:' + model, w, d, h) || (MACHINE[model] ? null : glb('machine:box', w, d, h)) || make(MACHINE, model, w, d, h);
 // Accessory ("инвентар") of a machine, e.g. a bar feeder, attached to one side of it (machine's own frame, front = +Z):
 // 'left' = -X, 'right' = +X, 'back' = -Z, 'front' = +Z. w/d = machine footprint, len = how far it sticks out, aw = its width, ah = height.
 // left/right are flush with the machine's rear edge; front/back are centred. userData.center = its centre (group-local).
 export function buildAccessory(model, w, d, len, aw, ah, side = 'left') {
     const g = new THREE.Group(), inner = new THREE.Group();     // inner is built along X, then turned/placed per side
-    if (model === 'bar_lathe') {
+    const real = glb(model === 'bar_lathe' ? 'acc:bar' : /^laser/.test(model) ? 'acc:table' : 'machine:box', len, aw, ah);
+    if (real) inner.add(real);
+    else if (model === 'bar_lathe') {
         box(inner, len, ah * 0.7, aw, 0, ah * 0.3, 0, MAT.white);
         box(inner, len, 0.05, aw * 1.04, 0, ah, 0, MAT.steel);
         [-len / 2 + 0.3, len / 2 - 0.3].forEach(x => box(inner, 0.1, ah * 0.3, 0.1, x, 0, 0, MAT.steel));
@@ -270,8 +310,8 @@ export function buildAccessory(model, w, d, len, aw, ah, side = 'left') {
     g.userData.center = [inner.position.x, ah / 2, inner.position.z];
     return g;
 }
-export const buildEquipment = (kind, w, d, h) => make(EQUIPMENT, kind, w, d, h);
-export const buildFixture = (model, w, d, h) => make(FIXTURE, model, w, d, h);
+export const buildEquipment = (kind, w, d, h) => glb('equip:' + kind, w, d, h) || make(EQUIPMENT, kind, w, d, h);
+export const buildFixture = (model, w, d, h) => glb('fixture:' + model, w, d, h) || make(FIXTURE, model, w, d, h);
 
 // ---------- textures (drawn on canvases, no image files) ----------
 function tex(size, draw) {
@@ -299,6 +339,25 @@ export function makeTextures(dark) {
         for (let x = 0; x < s; x += s / 16) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, s); g.stroke(); }
         g.strokeStyle = 'rgba(0,0,0,0.3)'; g.lineWidth = 3; g.beginPath(); g.moveTo(1, 0); g.lineTo(1, s); g.stroke();
     });
+    const gate = tex(512, (g, s) => {                           // sectional gate: horizontal sections, a row of windows, rubber seal
+        g.fillStyle = dark ? '#8f9498' : '#d3d7d9'; g.fillRect(0, 0, s, s);
+        for (let i = 0; i < 6; i++) {
+            const y = i * s / 6, l = g.createLinearGradient(0, y, 0, y + s / 6);
+            l.addColorStop(0, 'rgba(255,255,255,0.35)'); l.addColorStop(0.12, 'rgba(255,255,255,0)'); l.addColorStop(0.88, 'rgba(0,0,0,0)'); l.addColorStop(1, 'rgba(0,0,0,0.35)');
+            g.fillStyle = l; g.fillRect(0, y, s, s / 6);
+            g.fillStyle = 'rgba(0,0,0,0.10)'; for (let k = 1; k < 4; k++) g.fillRect(0, y + k * s / 24, s, 2);
+        }
+        for (let k = 0; k < 4; k++) { g.fillStyle = '#2a3036'; g.fillRect(s * (0.05 + k * 0.24), s * 0.37, s * 0.18, s * 0.09); g.fillStyle = '#9fc0d6'; g.fillRect(s * (0.06 + k * 0.24), s * 0.38, s * 0.16, s * 0.07); }
+        g.fillStyle = '#17191c'; g.fillRect(0, s - 10, s, 10);
+    });
+    const leaf = tex(256, (g, s) => {                           // ordinary door leaf with a handle
+        g.fillStyle = dark ? '#9a9ea2' : '#e4e6e7'; g.fillRect(0, 0, s, s);
+        g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 8; g.strokeRect(0, 0, s, s);
+        g.fillStyle = '#30353a'; g.fillRect(s * 0.84, s * 0.47, s * 0.05, s * 0.09); g.fillRect(s * 0.76, s * 0.49, s * 0.13, s * 0.02);
+    });
+    const blob = tex(128, (g, s) => {                           // soft contact shadow under a standing object
+        g.clearRect(0, 0, s, s); g.filter = 'blur(9px)'; g.fillStyle = 'rgba(0,0,0,0.75)'; g.fillRect(s * 0.17, s * 0.17, s * 0.66, s * 0.66);
+    });
     const ceiling = tex(512, (g, s) => {                        // 2.4 m: 4x4 tiles of 0.6 m, one LED panel
         g.fillStyle = dark ? '#7a7d82' : '#e9e6dc'; g.fillRect(0, 0, s, s);
         g.strokeStyle = 'rgba(0,0,0,0.22)'; g.lineWidth = 2;
@@ -306,5 +365,5 @@ export function makeTextures(dark) {
         g.fillStyle = '#ffffff'; g.fillRect(s / 4 + 6, s / 4 + 6, s / 4 - 12, s / 4 - 12);
         g.strokeStyle = '#9aa0a8'; g.strokeRect(s / 4 + 6, s / 4 + 6, s / 4 - 12, s / 4 - 12);
     });
-    return { concrete, panel, ceiling };
+    return { concrete, panel, ceiling, gate, leaf, blob };
 }
