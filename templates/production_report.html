@@ -985,6 +985,9 @@
             cutBarError('Невалидно число в някое поле.');
             return;
         }
+        // Enter / "Go" after the count submits early: empty remnant fields would silently mean 0 and 0
+        if (document.getElementById('cutBarUsable').value === '' && document.getElementById('cutBarScrap').value === ''
+                && !confirm('Без годен остатък - целият остатък от пръта е брак?')) return;
         const counts = {};
         document.querySelectorAll('#cutBarLines input[data-key]').forEach(function (input) {
             const v = Number(input.value || 0);

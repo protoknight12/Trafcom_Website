@@ -14936,9 +14936,13 @@ def _sheet_remnant_lot(source, width, height, tag=None):
     A linear source (прът / тръба / профил): `height` is the leftover's LENGTH in mm and its unit price is that
     length at source's €/m. The remnant keeps the source's Забележка in its name and lookup key, so a hexagon and
     a round bar never merge (owner's decision 2026-12-22; existing remnant lots are not renamed).
-    A source that is itself a remnant lot counts without its suffix: the new size, never a doubled "- остатък"."""
+    A source that is itself a remnant lot counts without its suffix: the new size, never a doubled "- остатък".
+    A piece of the source's own size keeps the full name (suffix doubled), else the lookup would return the
+    source itself and the return could never be undone (_remnant_lot_used() would see the document's own rows)."""
     linear = material_is_linear(source.type)
-    name = source.display_name.removesuffix(REMNANT_SUFFIX)
+    name = source.display_name
+    if (width, height) != (source.sheet_width_mm, source.sheet_length_mm):
+        name = name.removesuffix(REMNANT_SUFFIX)
     if name == compose_material_name(source):
         name = compose_material_name(source, sheet_width_mm=width, sheet_length_mm=height)
     suffix = f'{REMNANT_SUFFIX} {tag}' if tag else REMNANT_SUFFIX
@@ -21510,9 +21514,9 @@ def admin_delete_order(order_id):
                 flash(f'Отказано: остатъкът "{format_material_option(lots[lot_id])}" от поръчка {order.order_number} '
                       f'вече е използван или преместен - поръчката не може да бъде изтрита.', 'danger')
                 return redirect(url_for('admin_production_report'))
-            _bump_stock(lots[lot_id], -count, note='остатък от лист')
+            _bump_stock(lots[lot_id], -count, note='остатък от прът' if r.is_bar else 'остатък от лист')
         if r.extra_taken:
-            _bump_stock(lots[r.material_id], r.extra_taken, note='остатък от лист')
+            _bump_stock(lots[r.material_id], r.extra_taken, note='остатък от прът' if r.is_bar else 'остатък от лист')
     lines = []
     for r, target in rows:
         if r.quantity_produced and target:

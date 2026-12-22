@@ -200,6 +200,22 @@ def test_linear_remnant_lot(ids):
             db.session.rollback()
 
 
+def test_full_size_piece_of_a_remnant_lot_is_its_own_lot(ids):
+    from app import _sheet_remnant_lot, stock_document
+    with flask_app.app_context():
+        order = db.session.get(Order, ids['orders']['ORD-S'][0])
+        source = MaterialPrice(key='sheet_rem', display_name='Стомана 2мм - остатък', type='sheets',
+                               cutting_speed_mm_per_min=None, sheet_width_mm=1000, sheet_length_mm=2000,
+                               thickness_mm=2, cost_per_m2=10, stock_quantity=1)
+        db.session.add(source)
+        db.session.flush()
+        with stock_document('order', order):
+            piece = _sheet_remnant_lot(source, 1000, 2000)
+            db.session.flush()
+            assert piece.id != source.id
+            db.session.rollback()
+
+
 def test_order_scrap_with_length_returns(ids):
     from app import _order_scrap
     with flask_app.app_context():
