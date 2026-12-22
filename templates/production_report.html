@@ -16,7 +16,7 @@
         .progress-bar { background: #28a745; height: 100%; transition: width 0.3s ease; }
         .qty-updater { width: 80px; padding: 6px; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); text-align: center; background-color: var(--bg-input); color: var(--text-main); }
         .qty-updater:disabled { opacity: 0.5; cursor: not-allowed; }
-        .alert[hidden], #remnantDialog [hidden], #cutPlanDialog [hidden] { display: none !important; }   /* beats .alert / inline display */
+        .alert[hidden], #remnantDialog [hidden], #cutPlanDialog [hidden], #cutBarDialog [hidden] { display: none !important; }   /* beats .alert / inline display */
         .order-card-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
     </style>
 </head>
@@ -123,6 +123,17 @@
                 {% for g in cut_plans.get(order.id, []) %}
                 {% if g.sheets or (order.status != 'completed' and not g.blocked) %}
                 <div class="cut-plan" style="margin-top: 6px;">
+                    {% if g.kind == 'bar' %}
+                    {% if not g.blocked and (order.status != 'completed' or g.sheets) %}
+                    <button type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 0.78rem;"
+                            data-plan='{{ g|tojson|forceescape }}' onclick="openCutBars(JSON.parse(this.dataset.plan))">Прътове ({{ g.material_name }})</button>
+                    {% else %}
+                    <span class="text-small text-muted">Прътове ({{ elink('material', g.material_id, g.material_name) }})</span>
+                    {% endif %}
+                    {% if g.sheets %}
+                    <div class="text-small" style="margin-top: 3px;">Прътове: {{ g.sheets|length }} отчетен{{ 'и' if g.sheets|length != 1 }}</div>
+                    {% endif %}
+                    {% else %}
                     {#- a completed order still opens it: "Върни листа" on a cut sheet #}
                     {% if not g.blocked and (order.status != 'completed' or g.sheets) %}
                     <button type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 0.78rem;"
@@ -145,6 +156,7 @@
                         {% endif %}
                     </div>
                     {% endfor %}
+                    {% endif %}
                 </div>
                 {% endif %}
                 {% endfor %}
@@ -351,6 +363,34 @@
                 <button type="submit" class="btn-submit btn-inline" id="cutPlanSave">Запази разкроя</button>
             </div>
         </form>
+    </dialog>
+
+    {#- Bars of one (order, bar lot): the reported ones and a new one - posted to admin_cut_bar(). #}
+    <dialog id="cutBarDialog" class="form-dialog">
+        <button type="button" class="dialog-close" aria-label="Затвори" onclick="this.closest('dialog').close()">&times;</button>
+        <h3 style="margin-top: 0;">Прътове</h3>
+        <p class="text-muted text-small" id="cutBarInfo"></p>
+        <div id="cutBarList" class="text-small"></div>
+        <form id="cutBarForm" novalidate>
+            <h4 id="cutBarNewTitle" style="margin-bottom: 6px;"></h4>
+            <div class="table-responsive">
+                <table class="data-table">
+                    <thead><tr><th>Ред</th><th class="text-center">Остават</th><th class="text-center">Годни от пръта</th></tr></thead>
+                    <tbody id="cutBarLines"></tbody>
+                </table>
+            </div>
+            <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px;">
+                <label>Дължина на пръта, мм <input type="number" id="cutBarMm" min="0" step="any" style="width: 100px;"></label>
+                <label>Остават годни, мм <input type="number" id="cutBarUsable" min="0" step="any" style="width: 100px;"></label>
+                <label>Брак, мм <input type="number" id="cutBarScrap" min="0" step="any" style="width: 100px;"></label>
+            </div>
+            <p class="text-small text-muted" id="cutBarHint"></p>
+        </form>
+        <div class="alert alert-danger" id="cutBarError" hidden></div>
+        <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px;">
+            <button type="button" class="btn-secondary" onclick="this.closest('dialog').close()">Отказ</button>
+            <button type="submit" form="cutBarForm" class="btn-submit btn-inline" id="cutBarSave">Отчети пръта</button>
+        </div>
     </dialog>
 </main>
 
@@ -826,6 +866,150 @@
                 btn.disabled = false;
             });
     }
+
+    // Bars dialog (kind 'bar'): no plan - every bar is reported after it is cut; "Върни пръта" is the
+    // same undo route as "Върни листа". textContent only (DB names).
+    let cutBar = null;
+
+    function cutBarError(message) {
+        const errorEl = document.getElementById('cutBarError');
+        errorEl.textContent = message;
+        errorEl.hidden = !message;
+    }
+
+    function refreshCutBarHint() {
+        let used = 0;
+        document.querySelectorAll('#cutBarLines input[data-key]').forEach(function (input) {
+            const line = cutBar.lines.find(function (l) { return l.key === input.dataset.key; });
+            used += line.length_mm * Number(input.value || 0);
+        });
+        const left = Number(document.getElementById('cutBarMm').value || 0) - used;
+        const hint = document.getElementById('cutBarHint');
+        hint.textContent = 'използвано Σ бройки × дължина = ' + Math.round(used * 100) / 100 + ' мм; остават '
+            + Math.round(left * 100) / 100 + ' мм за остатък + брак + отрезки';
+        hint.style.color = left < -1e-6 ? '#dc3545' : '';
+    }
+
+    function openCutBars(g) {
+        cutBar = g;
+        document.getElementById('cutBarInfo').textContent = g.material_name + ' - прът ' + g.bar_mm
+            + ' мм. След всеки прът въведете реалните годни бройки, годния остатък и брака в мм.';
+        const list = document.getElementById('cutBarList');
+        list.replaceChildren();
+        g.sheets.forEach(function (s) {
+            const box = document.createElement('fieldset');
+            box.style.cssText = 'border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 12px; margin-bottom: 8px;';
+            const legend = document.createElement('legend');
+            legend.textContent = 'Прът ' + s.seq + ' (' + s.bar_mm + ' мм)';
+            const undo = document.createElement('button');
+            undo.type = 'button';
+            undo.className = 'btn-secondary';
+            undo.style.cssText = 'padding: 2px 8px; font-size: 0.75rem; margin-left: 8px;';
+            undo.textContent = 'Върни пръта';
+            undo.dataset.confirm = 'Връщане на прът ' + s.seq + '? Прътът се връща цял в склада, детайлите от него '
+                + 'се изваждат от изработеното и от склада, а годният остатък се изважда от остатъчната партида. '
+                + 'Записът на пръта се изтрива.';
+            undo.addEventListener('click', function () { uncutBar(s.id, undo); });
+            box.append(legend, s.label + ' · остатък ' + (s.usable_mm ? s.usable_mm + ' мм → ' + s.remnant_name : '0')
+                + ' · брак ' + s.scrap_mm + ' мм', undo);
+            list.appendChild(box);
+        });
+        const body = document.getElementById('cutBarLines');
+        body.replaceChildren();
+        g.lines.forEach(function (line) {
+            const tr = document.createElement('tr');
+            const input = document.createElement('input');
+            input.type = 'number';
+            input.min = '0';
+            input.step = '1';
+            input.value = '0';
+            input.dataset.key = line.key;
+            input.setAttribute('aria-label', 'Годни бройки: ' + line.name);
+            input.style.width = '80px';
+            [line.name, 'остават ' + Math.max(0, line.needed - line.produced) + ' бр.', input].forEach(function (v, i) {
+                const td = document.createElement('td');
+                if (i) td.className = 'text-center';
+                td.append(v);
+                tr.appendChild(td);
+            });
+            body.appendChild(tr);
+        });
+        const barMm = document.getElementById('cutBarMm');
+        barMm.max = g.bar_mm;
+        barMm.value = g.bar_mm;
+        document.getElementById('cutBarUsable').value = '';
+        document.getElementById('cutBarScrap').value = '';
+        document.getElementById('cutBarNewTitle').textContent = 'Нов прът (' + g.bar_mm + ' мм)';
+        document.getElementById('cutBarForm').hidden = !g.editable;
+        document.getElementById('cutBarSave').hidden = !g.editable;
+        cutBarError('');
+        refreshCutBarHint();
+        document.getElementById('cutBarDialog').showModal();
+    }
+
+    function uncutBar(sheetId, btn) {
+        cutBarError('');
+        const formData = new FormData();
+        formData.append('csrf_token', window.CSRF_TOKEN);
+        btn.disabled = true;
+        fetch('/admin/production/cut-sheets/' + sheetId + '/undo', { method: 'POST', body: formData })
+            .then(function (response) {
+                // a bar already taken back answers with a 404 page, not JSON
+                return response.json().catch(function () {
+                    alert('Възникна грешка. Страницата ще се презареди.');
+                    return { status: 'success' };
+                });
+            })
+            .then(function (data) {
+                if (data.status !== 'success') {
+                    cutBarError(data.message || 'Възникна грешка.');
+                    btn.disabled = false;
+                    return;
+                }
+                location.reload();
+            })
+            .catch(function () {
+                cutBarError('Връзката със сървъра беше прекъсната.');
+                btn.disabled = false;
+            });
+    }
+
+    document.getElementById('cutBarForm').addEventListener('input', refreshCutBarHint);
+
+    document.getElementById('cutBarForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        const save = document.getElementById('cutBarSave');
+        if (save.disabled) return;   // a second submit would record a second bar
+        const counts = {};
+        document.querySelectorAll('#cutBarLines input[data-key]').forEach(function (input) {
+            const v = Number(input.value || 0);
+            if (v) counts[input.dataset.key] = v;
+        });
+        const formData = new FormData();
+        formData.append('csrf_token', window.CSRF_TOKEN);
+        formData.append('order_id', cutBar.order_id);
+        formData.append('material_id', cutBar.material_id);
+        formData.append('counts', JSON.stringify(counts));
+        formData.append('bar_mm', document.getElementById('cutBarMm').value);
+        formData.append('usable_mm', document.getElementById('cutBarUsable').value);
+        formData.append('scrap_mm', document.getElementById('cutBarScrap').value);
+        cutBarError('');
+        save.disabled = true;
+        fetch('/admin/production/cut-bars', { method: 'POST', body: formData })
+            .then(function (response) { return response.json(); })
+            .then(function (data) {
+                if (data.status !== 'success') {
+                    cutBarError(data.message || 'Възникна грешка.');
+                    save.disabled = false;
+                    return;
+                }
+                location.reload();
+            })
+            .catch(function () {
+                cutBarError('Връзката със сървъра беше прекъсната - презаредете страницата, за да видите дали прътът е отчетен.');
+                save.disabled = false;
+            });
+    });
 
     // The sheet's FSCUT nest (admin_cut_plan_nest()): its file name, the nest's parts each bound to an order line
     // (picked from the lines, pre-matched by the server) and the remnant downloads. The bound counts are written into

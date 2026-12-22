@@ -6482,8 +6482,13 @@ def _order_cut_groups(orders):
     why the plan cannot be edited ('' = it can): the group's remnant is already
     decided, or material was consumed piece by piece before any plan
     (admin_cut_plan_save() refuses both); `editable` = False for a completed
-    order (only "Върни листа" on a cut sheet then). Four queries whatever the
+    order (only "Върни листа" on a cut sheet then). Five queries whatever the
     number of orders.
+    A 'bar' group (admin_cut_bar()) has no plan: bar_mm = the lot's bar
+    length, unit = the same in metres (stock units), a line's length_mm
+    instead of m2, and its sheets are the reported bars with their real
+    bar_mm and the decision (usable_mm, scrap_mm, remnant_name). Only
+    consumption without a reported bar blocks it.
     """
     groups = {}
     status = {order.id: order.status for order in orders}
@@ -6496,37 +6501,65 @@ def _order_cut_groups(orders):
         return {}
     order_ids = {o for o, _ in groups}
     lots = {m.id: m for m in MaterialPrice.query.filter(MaterialPrice.id.in_({m for _, m in groups}))}
-    decided = set(db.session.query(OrderMaterialRemnant.order_id, OrderMaterialRemnant.material_id)
-                  .filter(OrderMaterialRemnant.order_id.in_(order_ids), OrderMaterialRemnant.cut_sheet_id.is_(None)))
+    decided, per_sheet = set(), {}
+    for row in db.session.query(OrderMaterialRemnant.order_id, OrderMaterialRemnant.material_id,
+                                OrderMaterialRemnant.cut_sheet_id, OrderMaterialRemnant.scrap_mm,
+                                OrderMaterialRemnant.returned_json).filter(OrderMaterialRemnant.order_id.in_(order_ids)):
+        if row.cut_sheet_id is None:
+            decided.add((row.order_id, row.material_id))
+        else:
+            per_sheet[row.cut_sheet_id] = row
     plans = {}
     for sheet in (OrderCutSheet.query.filter(OrderCutSheet.order_id.in_(order_ids))
                   .options(db.selectinload(OrderCutSheet.items)).order_by(OrderCutSheet.seq)):
         plans.setdefault((sheet.order_id, sheet.material_id), []).append(sheet)
+    # a bar's usable rest, from its decision: {sheet_id: (mm, remnant lot id)}
+    rests = {}
+    for sheets in plans.values():
+        for s in sheets:
+            if s.unit_qty and s.id in per_sheet:
+                for r in json.loads(per_sheet[s.id].returned_json or '[]')[:1]:
+                    rests[s.id] = (r['length'], r['material_id'])
+    rest_ids = {m for _, m in rests.values()}
+    rest_names = {m.id: m.display_name
+                  for m in MaterialPrice.query.filter(MaterialPrice.id.in_(rest_ids))} if rest_ids else {}
     result = {}
     for (order_id, lot_id), rows in groups.items():
         lot = lots[lot_id]
         kind = _cut_lot_kind(lot)
         if not kind:
             continue
-        sheet_m2 = _material_sheet_area_m2(lot)
+        bar = kind == 'bar'
+        sheet_m2 = None if bar else _material_sheet_area_m2(lot)
+        size_key, scale = ('length_mm', 1000) if bar else ('m2', 1)
         lines = [{'key': '%s:%s' % _row_key(r), 'name': _row_name(r), 'needed': n, 'produced': r.quantity_produced,
-                  'm2': _detail_material_unit_qty(d, lot) if d else 0.0} for r, d, n in rows]
+                  size_key: _detail_material_unit_qty(d, lot) * scale if d else 0.0} for r, d, n in rows]
         names = {line['key']: line['name'] for line in lines}
         sheets = plans.get((order_id, lot_id), [])
         blocked = ''
-        if (order_id, lot_id) in decided:
+        if not bar and (order_id, lot_id) in decided:
             blocked = 'Остатъкът от листовете вече е решен.'
         elif not sheets and any((r.material_consumed or 0) > PRODUCTION_STOCK_TOLERANCE for r, _, _ in rows):
-            blocked = 'Вече е изразходван материал без разкрой.'
+            blocked = ('Вече е изразходван материал без отчет по прътове.' if bar
+                       else 'Вече е изразходван материал без разкрой.')
+        entries = [{'id': s.id, 'seq': s.seq, 'status': s.status, 'copies': s.copies,
+                    'nest': s.nest_file, 'nest_name': s.nest_file_name,
+                    'items': {f'{it.target_type}:{it.target_id}': it.quantity for it in s.items},
+                    'label': ', '.join(f'{names.get(f"{it.target_type}:{it.target_id}", "?")} x{it.quantity}'
+                                       for it in s.items)} for s in sheets]
+        if bar:
+            for s, entry in zip(sheets, entries):
+                usable_mm, rest_id = rests.get(s.id, (0, None))
+                decision = per_sheet.get(s.id)
+                entry.update(bar_mm=round((s.unit_qty or 0) * 1000, 3), usable_mm=usable_mm,
+                             scrap_mm=(decision.scrap_mm if decision else 0) or 0,
+                             remnant_name=rest_names.get(rest_id, ''))
         result.setdefault(order_id, []).append({
             'order_id': order_id, 'material_id': lot_id, 'material_name': format_material_option(lot), 'kind': kind,
-            'sheet_w': lot.sheet_width_mm, 'sheet_h': lot.sheet_length_mm, 'sheet_m2': sheet_m2,
-            'lines': lines, 'blocked': blocked, 'editable': status[order_id] not in ('completed', 'cancelled'),
-            'sheets': [{'id': s.id, 'seq': s.seq, 'status': s.status, 'copies': s.copies,
-                        'nest': s.nest_file, 'nest_name': s.nest_file_name,
-                        'items': {f'{it.target_type}:{it.target_id}': it.quantity for it in s.items},
-                        'label': ', '.join(f'{names.get(f"{it.target_type}:{it.target_id}", "?")} x{it.quantity}'
-                                           for it in s.items)} for s in sheets]})
+            'sheet_w': None if bar else lot.sheet_width_mm, 'sheet_h': None if bar else lot.sheet_length_mm,
+            'sheet_m2': sheet_m2, 'lines': lines, 'blocked': blocked,
+            'editable': status[order_id] not in ('completed', 'cancelled'), 'sheets': entries,
+            **({'bar_mm': lot.sheet_length_mm, 'unit': lot.sheet_length_mm / 1000} if bar else {})})
     return result
 
 

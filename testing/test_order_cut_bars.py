@@ -421,3 +421,25 @@ def test_order_delete_gives_bars_and_remnants_back(c, ids):
     assert _get(Detail, ids['bolt']).stock_quantity == 0 and _get(Order, order_id).deleted_at is not None
     _ledger_ok(ids['brass'])
     _ledger_ok(rem_id)
+
+
+def test_cut_groups_describe_bars_and_the_report_renders(c, ids):
+    from app import _order_cut_groups
+    order_id, (bolt_item, bush_item) = ids['orders']['ORD-B']
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374, scrap_mm=250)
+    with flask_app.app_context():
+        [g] = _order_cut_groups([db.session.get(Order, order_id)])[order_id]
+        assert (g['kind'], g['bar_mm'], g['unit'], g['blocked'], g['editable']) == ('bar', 3000, 3.0, '', True)
+        assert [(l['key'], l['needed'], l['produced'], l['length_mm']) for l in g['lines']] == [
+            (f'item:{bolt_item}', 410, 32, pytest.approx(39)), (f'item:{bush_item}', 50, 0, pytest.approx(60))]
+        [s] = g['sheets']
+        assert (s['seq'], s['bar_mm'], s['usable_mm'], s['scrap_mm'], s['items']) == (
+            1, 3000, 1374, 250, {f'item:{bolt_item}': 32})
+        assert s['remnant_name'].endswith('1374 Шестостен S14 - остатък')
+        s_order = ids['orders']['ORD-S'][0]
+        [sg] = _order_cut_groups([db.session.get(Order, s_order)])[s_order]
+        assert sg['kind'] == 'sheet' and sg['sheet_m2'] == pytest.approx(2.0)
+    page = c.get('/admin/production').get_data(as_text=True)
+    assert 'Прътове (' in page and 'Прътове: 1 отчетен' in page and 'cutBarDialog' in page
+    card = page.split(f'id="order-{order_id}"')[1].split('class="cut-plan"')[0]
+    assert 'Промени' not in card
