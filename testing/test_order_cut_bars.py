@@ -445,3 +445,28 @@ def test_cut_groups_describe_bars_and_the_report_renders(c, ids):
     assert 'openCutBars(' in whole_card and 'Разкрой по листове (' not in whole_card
     card = page.split(f'id="order-{order_id}"')[1].split('class="cut-plan"')[0]
     assert 'Промени' not in card
+
+
+def test_pieces_per_unit_detail_on_a_bar(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    with flask_app.app_context():
+        db.session.get(Detail, ids['bolt']).pieces_per_unit = 60      # 3000 / 60 = 50 mm per piece
+        db.session.commit()
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 61}).status_code == 400     # 61 x 50 > 3000
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60}).status_code == 200
+    with flask_app.app_context():
+        from app import _order_cut_groups, _order_scrap
+        order = db.session.get(Order, order_id)
+        assert _order_cut_groups([order])[order_id][0]['lines'][0]['length_mm'] == pytest.approx(50)
+        assert _order_scrap(order) == {}
+
+
+def test_two_bars_number_up_and_undo_keeps_numbers(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    for _ in range(3):
+        assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 10}).status_code == 200
+    assert [s[1] for s in _bars(order_id)] == [1, 2, 3]
+    assert _undo(c, _bars(order_id)[0][0]).get_json()['status'] == 'success'
+    assert [s[1] for s in _bars(order_id)] == [2, 3]
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 10}).status_code == 200
+    assert [s[1] for s in _bars(order_id)] == [2, 3, 4]
