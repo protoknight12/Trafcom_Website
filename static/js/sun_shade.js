@@ -9,13 +9,13 @@ export function sunVector(az, alt) {                           // unit vector to
     return new THREE.Vector3(Math.cos(a) * Math.cos(h), Math.sin(h), Math.sin(a) * Math.cos(h));
 }
 
-// Where column `col` of a row starts along X (m), read off the satellite picture (2026-12-22): 86 modules a slope in separate fields.
+// Where column `col` of a row starts along X (m), measured on the straightened satellite picture (2026-12-22, +-0.2 m): 86 modules a slope in separate fields.
 // Back slope: 11 columns, 3 columns, one single module at the eave, 3 columns near the far gable. Front: 11, 6, one single module at the eave.
 export function solarX(back, row, col, l) {
-    if (col <= 11) return (back ? 1.1 : 0.8) + (col - 1) * l;
+    if (col <= 11) return (back ? 2.6 : 1.0) + (col - 1) * l;
     const eave = row === 5 ? 1 : 0;                            // the eave row holds the single module
-    if (back && col > 14 + eave) return 48.0 + (col - 15 - eave) * l;
-    return (back ? 27.1 : 27.5) + (col - 12) * l;
+    if (back && col > 14 + eave) return 48.1 + (col - 15 - eave) * l;
+    return (back ? 28.1 : 28.3) + (col - 12) * l;
 }
 
 export function slopeGroup(i, { W, D, H }) {                   // empty group lying on slope i; modulePos() is in its coordinates
@@ -33,11 +33,11 @@ export function modulePos(i, row, col, { W, D, l, w }) {
 export function roofCasters({ D, H }, capMat, trimMat) {
     const half = D / 2, side = new THREE.Shape([[0.1, H], [-half + 0.1, H + RISE], [-half + 0.1, H + RISE + 0.2], [0.1, H + RISE]].map(([x, y]) => new THREE.Vector2(x, y)));
     const body = new THREE.Mesh(new THREE.ExtrudeGeometry(side, { depth: 4.5, bevelEnabled: false }), capMat);
-    body.rotation.y = Math.PI / 2; body.position.x = 38.9;
+    body.rotation.y = Math.PI / 2; body.position.x = 39.75;
     const lid = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.14, half + 0.75), trimMat);
-    lid.position.set(41.15, H + RISE + 0.15, (half - 0.75) / 2); lid.rotation.x = -Math.atan2(0.2, half);
+    lid.position.set(42.0, H + RISE + 0.15, (half - 0.75) / 2); lid.rotation.x = -Math.atan2(0.2, half);
     const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.9, 20), trimMat);
-    chimney.position.set(38.7, H + RISE + 0.3, half - 0.35);
+    chimney.position.set(39.55, H + RISE + 0.3, half - 0.35);
     body.userData.shade = lid.userData.shade = 'cap'; chimney.userData.shade = 'chimney';
     return [body, lid, chimney];
 }

@@ -16,8 +16,8 @@
            satellite photo show through for alignment - see updateSatTransform(). */
         .roof-map-stage { position: relative; overflow: hidden; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background-color: var(--bg-input); }
         .roof-sat-bg {
-            position: absolute; top: 50%; left: 50%; width: 180%; height: 180%;
-            pointer-events: none; transform-origin: center center;
+            position: absolute; top: 0; left: 0; width: 1000px; height: 1000px;   /* fixed: the scale must not depend on the screen; just large enough to cover the drawing */
+            pointer-events: none; transform-origin: 0 0;
         }
         .roof-sat-bg iframe { width: 100%; height: 100%; border: 0; pointer-events: none; display: block; }
         .roof-map-stage.sat-edit-mode .roof-sat-bg { cursor: grab; pointer-events: auto; }
@@ -61,8 +61,9 @@
            further down) instead of above it, so this margin is now the
            ONLY gap between the two slopes' grids - kept small since they're
            really just the two adjacent halves of one physical roof. */
-        .roof-slope { margin-bottom: 4px; }
-        .roof-slope-title { font-weight: 700; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .roof-slope { margin-bottom: 0; }
+        .roof-slope + .roof-slope { margin-top: calc(12.4px * var(--roof-zoom, 1)); }   /* the ridge: 0.3 m to the first row on each side */
+        .roof-slope-title { width: fit-content; padding: 4px 10px; border-radius: 4px; background: color-mix(in srgb, var(--bg-surface) 88%, transparent); font-weight: 700; margin: 22px 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         .roof-slope-dims { font-size: 0.78rem; color: var(--text-muted); font-weight: 400; }
         .roof-slope-dims.panel-model-badge { cursor: help; border-bottom: 1px dotted var(--text-muted); }
         .roof-slope-dims.sun-readout { color: #fbbf24; font-weight: 600; }
@@ -115,7 +116,7 @@
         .roof-grid { display: flex; flex-direction: column; gap: calc(2px * var(--roof-zoom, 1)); user-select: none; }
         .roof-row { display: flex; align-items: center; gap: calc(2px * var(--roof-zoom, 1)); }
         .roof-row-label {
-            width: 30px; flex-shrink: 0; font-size: 0.7rem; color: var(--text-muted);
+            width: 26px; margin-right: 4px; flex-shrink: 0; font-size: 0.7rem; color: var(--text-main); background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
             cursor: pointer; text-align: center; border-radius: 4px; padding: 2px 0;
         }
         .roof-row-label:hover { background-color: var(--bg-input); color: var(--text-main); }
@@ -129,12 +130,13 @@
            gradients on top of whichever fill color .str-N sets, plus a
            frame-like double border. Cheaper than an SVG/icon per cell (172
            of them) while still unmistakably "solar panel" shaped.
-           46x23 = 2.0:1, matching the real TWMND-72HD575/595 module's own
+           46x21.4 (+ 2px gap = one module, seen from above on a ~11deg slope), matching the real TWMND-72HD575/595 module's own
            2278x1134mm frame (2278/1134 = 2.01:1) - see SolarPanelModel in
            app.py - rather than an arbitrary shape. */
         .panel-cell {
             position: relative;
-            width: calc(46px * var(--roof-zoom, 1)); height: calc(23px * var(--roof-zoom, 1)); border-radius: 2px; cursor: pointer;
+            box-sizing: border-box;   /* the thicker tracker borders must not push the modules apart */
+            width: calc(46px * var(--roof-zoom, 1)); height: calc(21.4px * var(--roof-zoom, 1)); border-radius: 2px; cursor: pointer;
             background-color: var(--bg-input);
             background-image:
                 repeating-linear-gradient(to right, rgba(0,0,0,0.35) 0 1px, transparent 1px 25%),
@@ -287,7 +289,7 @@
             <button type="button" id="satEditBtn" class="btn-secondary">🧭 Премести/завърти картата</button>
             <span id="satEditHint" class="text-small" style="display:none;">Влачете картата с мишката за позициониране.</span>
             <label id="satRotateLabel" style="display:none;">Завъртане
-                <input type="range" id="satRotate" min="-180" max="180" step="0.5" value="0">
+                <input type="range" id="satRotate" min="-180" max="180" step="0.1" value="0">
                 <span class="sat-val" id="satRotateVal">0&deg;</span>
             </label>
             <label id="satScaleLabel" style="display:none;">Мащаб
@@ -398,6 +400,7 @@
             </div>
         {% endmacro %}
         {% for inv in inverters %}
+        {% set back = loop.first %}
         <div class="roof-slope" data-inverter-id="{{ inv.id }}">
             {% if loop.index0 == 0 %}{{ slope_title(inv) }}{% endif %}
             <div class="roof-grid-sun-wrap">
@@ -407,7 +410,8 @@
                     {% for p in panels_by_inverter[inv.id] %}
                         {% if rows.update({p.row: (rows.get(p.row, []) + [p])}) %}{% endif %}
                     {% endfor %}
-                    {% for row_num in rows.keys()|sort %}
+                    {# seen from above: the back slope (first) has its eave row on top, both slopes meet at the ridge #}
+                    {% for row_num in rows.keys()|sort(reverse=back) %}
                     <div class="roof-row" data-row="{{ row_num }}">
                         <div class="roof-row-label" data-row-select="{{ row_num }}">Р{{ row_num }}</div>
                         <div class="roof-cells">
@@ -558,7 +562,8 @@
         });
     }
     function updateMpptBorders() {
-        document.querySelectorAll('.roof-slope').forEach(function (slope) {
+        document.querySelectorAll('.roof-slope').forEach(function (slope, slopeNo) {
+            var up = slopeNo === 0 ? 1 : -1;                     // the back slope is drawn eave first
             var byRowCol = {};
             slope.querySelectorAll('.panel-cell').forEach(function (cell) {
                 var row = cell.getAttribute('data-row'), col = cell.getAttribute('data-col');
@@ -577,8 +582,8 @@
                 cell.classList.add('tracker-mask');
                 var left = byRowCol[row + ':' + (col - 1)];
                 var right = byRowCol[row + ':' + (col + 1)];
-                var top = byRowCol[(row - 1) + ':' + col];
-                var bottom = byRowCol[(row + 1) + ':' + col];
+                var top = byRowCol[(row + up) + ':' + col];
+                var bottom = byRowCol[(row - up) + ':' + col];
                 cell.classList.toggle('mppt-b-left', !left || mpptGroup(left) !== group);
                 cell.classList.toggle('mppt-b-right', !right || mpptGroup(right) !== group);
                 cell.classList.toggle('mppt-b-top', !top || mpptGroup(top) !== group);
@@ -836,12 +841,16 @@
             if (el) el.setAttribute('transform', 'rotate(' + (-theta) + ' ' + lbl.x + ' ' + lbl.y + ')');
         });
     }
-    (function initCompassRotation() {
-        try {
-            var raw = localStorage.getItem('trafcom_roof_sat_transform');
-            setCompassRotation(raw ? (JSON.parse(raw).rotate || 0) : 0);
-        } catch (e) {}
-    })();
+    // The photo's fit to the panels, measured on the photo (2026-12-22) by the roof's four corners: at Google's zoom 20 it has SAT_PX_M pixels
+    // per metre, the roof's centre lies SAT_CENTRE px from the photo's centre and the hall's long side points to 307.2deg.
+    // A manual fit is stored relative to this one; the old key belonged to the earlier drawing, which was not to scale.
+    var SAT_STORAGE_KEY = 'trafcom_roof_sat_fit';
+    // (The photo is taken slightly from the side, so the back slope looks ~0.4 m narrower on it than it is.)
+    var SAT_PX_M = 9.147, SAT_CENTRE = [65, 130], ROOF_PX_M = 48 / {{ roof.l }};
+    var DEFAULT_SAT = { rotate: 142.8, scale: 1, opacity: 0.85, x: 0, y: 0 };
+    var sat = Object.assign({}, DEFAULT_SAT);
+    try { Object.assign(sat, JSON.parse(localStorage.getItem(SAT_STORAGE_KEY)) || {}); } catch (e) {}
+    setCompassRotation(sat.rotate);
 
     function compassXY(azimuthDeg, altitudeDeg) {
         var R = 100, cx = 110, cy = 110;
@@ -963,18 +972,12 @@
         cosTheta = Math.max(-1, Math.min(1, cosTheta));
         return { factor: Math.max(0, cosTheta), incidenceDeg: Math.acos(cosTheta) * 180 / Math.PI };
     }
-    function currentMapRotationDeg() {
-        try {
-            var raw = localStorage.getItem('trafcom_roof_sat_transform');
-            return raw ? (JSON.parse(raw).rotate || 0) : 0;
-        } catch (e) { return 0; }
-    }
     var lastSun = null;
     function updateSunSimulation(sun) {
         if (!sun) return;
         if (window.roofShade) sun = window.roofShade(sun);        // adds which panels are shaded (module script at the end)
         lastSun = sun;
-        var screenAngle = sun.azimuth + currentMapRotationDeg();
+        var screenAngle = sun.azimuth + sat.rotate;
         invIdsInOrder.forEach(function (id) {
             var facing = slopeFacingDeg(id);
             var r = irradianceFactor(sun.azimuth, sun.altitude, facing, getRoofTiltDeg());
@@ -1057,7 +1060,6 @@
     // (see .roof-sat-bg CSS) - dragging always repositions our own wrapper
     // transform, never Google's internal map, so the "camera" set by the
     // q=/z= URL params never drifts out from under the saved alignment.
-    var SAT_STORAGE_KEY = 'trafcom_roof_sat_transform';
     var satStage = document.getElementById('roofMapStage');
     var satBg = document.getElementById('roofSatBg');
     if (satStage && satBg) {
@@ -1073,37 +1075,19 @@
         var satControlEls = [document.getElementById('satEditHint'), document.getElementById('satRotateLabel'),
             document.getElementById('satScaleLabel'), document.getElementById('satOpacityLabel'), satFixBtn, satResetBtn];
 
-        // scaleX/scaleY was a brief experiment (independent stretch) that
-        // turned out not to be needed - back to one uniform "Мащаб". Still
-        // read an old scaleX (if that shape is what's in localStorage) as
-        // this value's fallback so nothing saved during that experiment
-        // just vanishes.
-        var DEFAULT_SAT = { rotate: 0, scale: 1, opacity: 0.85, x: 0, y: 0 };
-        function loadSat() {
-            try {
-                var raw = localStorage.getItem(SAT_STORAGE_KEY);
-                if (!raw) return Object.assign({}, DEFAULT_SAT);
-                var parsed = JSON.parse(raw);
-                if (parsed.scale === undefined && parsed.scaleX !== undefined) {
-                    parsed.scale = parsed.scaleX;
-                }
-                return Object.assign({}, DEFAULT_SAT, parsed);
-            } catch (e) {
-                return Object.assign({}, DEFAULT_SAT);
-            }
+        // Pins the roof's centre on the photo to the roof's centre on the drawing (half the length, on the ridge), at any zoom / scroll / screen.
+        function placeSat() {
+            var z = roofZoomLevel, grid = satStage.querySelector('.roof-grid').getBoundingClientRect(), st = satStage.getBoundingClientRect();
+            var x = grid.left - st.left - satStage.clientLeft + 30 + (2 + 28 * ROOF_PX_M) * z, y = grid.bottom - st.top - satStage.clientTop + 6.2 * z;
+            satBg.style.transform = 'translate(' + (x + sat.x * z) + 'px, ' + (y + sat.y * z) + 'px) rotate(' + sat.rotate + 'deg) scale(' +
+                (sat.scale * z * ROOF_PX_M / SAT_PX_M) + ') translate(' + (-500 - SAT_CENTRE[0]) + 'px, ' + (-500 - SAT_CENTRE[1]) + 'px)';
         }
-        var sat = loadSat();
+        window.addEventListener('resize', placeSat);
+        satStage.querySelector('.roof-grid-layer').addEventListener('scroll', placeSat);
+        new ResizeObserver(placeSat).observe(satStage);
 
         function applySat() {
-            // sat.scale is the user's own manual fit; roofZoomLevel is the
-            // page-wide zoom control (setRoofZoom() above) - multiplying
-            // them means zooming the whole roof view scales the satellite
-            // photo right along with the panel grid, on top of whatever
-            // fit the user dialed in, rather than the photo holding still
-            // while only the grid grows/shrinks around it.
-            var combinedScale = sat.scale * (typeof roofZoomLevel === 'number' ? roofZoomLevel : 1);
-            satBg.style.transform = 'translate(-50%, -50%) translate(' + sat.x + 'px, ' + sat.y + 'px) ' +
-                'rotate(' + sat.rotate + 'deg) scale(' + combinedScale + ')';
+            placeSat();
             satBg.style.opacity = sat.opacity;
             satRotate.value = sat.rotate;
             satScale.value = sat.scale;
@@ -1149,8 +1133,8 @@
         });
         document.addEventListener('mousemove', function (e) {
             if (!dragStart) return;
-            sat.x = dragStart.x + (e.clientX - dragStart.mouseX);
-            sat.y = dragStart.y + (e.clientY - dragStart.mouseY);
+            sat.x = dragStart.x + (e.clientX - dragStart.mouseX) / roofZoomLevel;
+            sat.y = dragStart.y + (e.clientY - dragStart.mouseY) / roofZoomLevel;
             applySat();
         });
         document.addEventListener('mouseup', function () {
@@ -1194,7 +1178,7 @@ document.querySelectorAll('.roof-slope').forEach((el, i) => {
     const grid = el.querySelector('.roof-grid'), obj = (x, w, name, css) => { const d = document.createElement('div'); d.className = 'roof-obj'; d.textContent = name; d.title = name;
         d.style.cssText = 'left:calc(30px + ' + (2 + x * PX).toFixed(1) + 'px * var(--roof-zoom, 1));width:' + zoomed(w) + ';' + css; grid.append(d); };
     grid.style.position = 'relative';
-    if (i === 0) obj(38.9, 4.5, 'шапка', 'top:0;bottom:0'); else obj(38.5, 0.45, '', 'top:-6px;height:' + zoomed(0.45) + ';border-radius:50%');
+    if (i === 0) obj(39.75, 4.5, 'шапка', 'bottom:0;top:' + zoomed(-0.75)); else obj(39.33, 0.45, '', 'top:' + zoomed(-0.87) + ';height:' + zoomed(0.45) + ';border-radius:50%');
 });
 const casters = [...roofCasters(DIM), ...ROOF.blocks.map(([x, z, w, d, y, h]) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d)); m.position.set(x + w / 2, y + h / 2, z + d / 2); return m; })];
 let MOUNT = null, DAY = [], LIT = [], date = '', now = true, YEAR = [], playing = null;
