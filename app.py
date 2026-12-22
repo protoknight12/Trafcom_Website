@@ -3078,6 +3078,14 @@ class WeatherHour(db.Model):
     precip = db.Column(db.Float, nullable=False, default=0.0)              # mm per hour
 
 
+class SolarDay(db.Model):
+    """A finished day of the roof: expected, clear-sky and real kWh (_solar_day() without its curve, as JSON), so that months and years need no
+    walk through the minute log. ponytail: kept as computed that day; after a change in solar.py or the panels empty the table, the Solis
+    poller fills it again (_solar_days_tick())."""
+    date = db.Column(db.String(10), primary_key=True)                      # local day, YYYY-MM-DD
+    data_json = db.Column(db.Text, nullable=False)
+
+
 class TemperatureSensor(db.Model):
     """
     A temperature/humidity sensor (Shelly H&T or otherwise) feeding live
@@ -25406,7 +25414,7 @@ def start_solis_history_poller(interval=SOLIS_POLLER_INTERVAL):
 
     def _loop():
         while True:
-            _poller_run_tick('solis', lambda: (_solis_history_poll_tick(), _weather_tick()))  # one bad tick (inverter/DB hiccup) shouldn't kill the poller
+            _poller_run_tick('solis', lambda: (_solis_history_poll_tick(), _weather_tick(), _solar_days_tick()))  # one bad tick (inverter/DB hiccup) shouldn't kill the poller
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name='solis-history-poller').start()
@@ -33380,51 +33388,183 @@ def _solar_setup(inverters):
     return tuple(panels), *size, blocks
 
 
+@lru_cache(maxsize=1)
+def _solar_history():
+    """static/hall3d/weather.json, made once from NASA POWER's satellite data: {'first': date, 'days': [[cloud %, temperature] or None, ...],
+    'typical': 12 x {'cloud': 8 equally likely covers of a day in that month, 'temp'}} (typical = 2006-2026)."""
+    with open(os.path.join(app.static_folder, 'hall3d', 'weather.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _solar_weather(start, end):
+    """(the stored forecast rows, sky) - sky(ts, reach) = (cloud %, temperature) at ts, None in a gap; reach = how many seconds away the
+    nearest row may stand in for a missing one."""
+    rows = WeatherHour.query.filter(WeatherHour.ts >= start - 21600, WeatherHour.ts <= end).order_by(WeatherHour.ts).all()
+    times = [r.ts for r in rows]
+
+    def sky(ts, reach=3600):
+        i = bisect_right(times, ts)
+        if 0 < i < len(times) and times[i] - times[i - 1] <= 21600:
+            a, b = rows[i - 1], rows[i]
+            f = (ts - a.ts) / (b.ts - a.ts)
+            return a.cloud + (b.cloud - a.cloud) * f, a.temp + (b.temp - a.temp) * f
+        r = min(rows[max(0, i - 1):i + 1], key=lambda r: abs(r.ts - ts), default=None)
+        return (r.cloud, r.temp) if r and abs(r.ts - ts) <= reach else None
+    return rows, sky
+
+
+def _solar_log(inverters, start, end):
+    """{(device id, slot of SOLAR_STEP): (mean PV watts, highest battery %)} of the inverters' minute log."""
+    slot = SolisReadingLog.ts // SOLAR_STEP
+    return {(d, int(t)): (pv or 0.0, soc or 0.0) for d, t, pv, soc in db.session.query(
+        SolisReadingLog.device_id, slot, db.func.avg(SolisReadingLog.pv_power), db.func.max(SolisReadingLog.battery_soc)).filter(
+        SolisReadingLog.device_id.in_([i.id for i in inverters]), SolisReadingLog.ts >= int(start), SolisReadingLog.ts <= int(end)).group_by(
+        SolisReadingLog.device_id, slot)}
+
+
+def _per_slope(watts, n):
+    return [sum(w for (s, _), w in watts.items() if s == i) for i in range(n)]
+
+
+def _solar_day(setup, inverters, day, sky, log, now, snow=None, reach=False):
+    """One local day: {date, kwh / clear_kwh / actual_kwh per inverter, logged_kwh (expected only while there is a log - what actual compares
+    to), cloud, cold, typical, limited, curve [[ts, expected, clear sky, actual] W]}. Weather: the forecast's rows (`sky`; reach = a day that
+    began before the first stored hour takes that one's clouds), else the satellite's day, else the month's typical days averaged (typical).
+    limited = minutes when a full battery held the panels back; actual is None without a log."""
+    n, hist = len(inverters), _solar_history()
+    slots = range(int(day.timestamp()) // SOLAR_STEP, int((day + timedelta(days=1)).timestamp()) // SOLAR_STEP)
+    mids = [(t, (t + 0.5) * SOLAR_STEP) for t in slots if _sun_at_local(datetime.fromtimestamp((t + 0.5) * SOLAR_STEP))['altitude'] > 0]
+    skies = [[sky(mid, 43200 if reach else 3600)] for _, mid in mids]
+    typical = False
+    if any(s[0] is None for s in skies):
+        k = (day.date() - date.fromisoformat(hist['first'])).days
+        known = hist['days'][k] if 0 <= k < len(hist['days']) else None
+        month = hist['typical'][day.month - 1]
+        typical = known is None
+        skies = [[tuple(known)] if known else [(c, month['temp']) for c in month['cloud']]] * len(mids)
+    kwh, clear_kwh, actual, logged = ([0.0] * n for _ in range(4))
+    limited, cloud, weight, warm, curve = 0, 0.0, 0.0, 0.0, []
+    for (t, mid), weather in zip(mids, skies):
+        runs = [_per_slope(_solar_expected(setup, mid, c, temp), n) for c, temp in weather]
+        exp = [sum(r[i] for r in runs) / len(runs) * (snow[i] if snow else 1) for i in range(n)]
+        clear = _per_slope(_solar_expected(setup, mid, 0, weather[0][1]), n)
+        got = [log.get((inv.id, t)) if mid <= now else None for inv in inverters]
+        for i in range(n):
+            kwh[i] += exp[i] * SOLAR_STEP / 3.6e6
+            clear_kwh[i] += clear[i] * SOLAR_STEP / 3.6e6
+            if got[i]:
+                actual[i] += got[i][0] * SOLAR_STEP / 3.6e6
+                logged[i] += exp[i] * SOLAR_STEP / 3.6e6
+        if any(g and g[1] >= SOLAR_FULL_SOC and g[0] < 0.6 * exp[i] and exp[i] > 2000 for i, g in enumerate(got)):
+            limited += SOLAR_STEP // 60
+        cloud += sum(c for c, _ in weather) / len(weather) * sum(clear)
+        weight += sum(clear)
+        warm += weather[0][1] / len(mids)
+        curve.append([int(mid), round(sum(exp)), round(sum(clear)), round(sum(g[0] for g in got if g)) if any(got) else None])
+    has_log = any(p[3] is not None for p in curve)
+    return {'date': day.strftime('%Y-%m-%d'), 'kwh': [round(v, 1) for v in kwh], 'clear_kwh': [round(v, 1) for v in clear_kwh],
+            'actual_kwh': [round(v, 1) for v in actual] if has_log else None, 'logged_kwh': [round(v, 1) for v in logged] if has_log else None,
+            'limited': limited, 'cloud': round(cloud / weight) if weight else 0, 'cold': warm < 6, 'typical': typical, 'snow': False, 'curve': curve}
+
+
+@lru_cache(maxsize=48)
+def _solar_typical(setup, slopes, month):
+    """(kWh, clear-sky kWh) per slope of an average day of the month."""
+    fake = [ModbusDevice(id=-i) for i in range(slopes)]
+    days = [_solar_day(setup, fake, datetime(2026, month, d), lambda ts, reach: None, {}, 0) for d in (5, 15, 25)]
+    return tuple([round(sum(d[key][i] for d in days) / len(days), 1) for i in range(slopes)] for key in ('kwh', 'clear_kwh'))
+
+
+def _solar_days(start, end, now=None, limit=62):
+    """({date: day without its curve}, how many past days are still to be computed) for the local days start..end (dates, end included). Past days come
+    from SolarDay; missing ones are computed and stored, the newest first, at most `limit` a call (the Solis poller goes on with the
+    rest). Today and the forecast's days as _solar_forecast() has them, later ones = the month's typical day."""
+    now = now or time.time()
+    inverters = _solar_inverters()
+    setup, today = _solar_setup(inverters), datetime.fromtimestamp(now).date()
+    if not setup[0]:
+        return {}, 0
+    out = {r.date: json.loads(r.data_json) for r in SolarDay.query.filter(SolarDay.date >= start.isoformat(), SolarDay.date <= min(end, today - timedelta(days=1)).isoformat())}
+    past = [start + timedelta(days=k) for k in range((min(end, today - timedelta(days=1)) - start).days + 1)]
+    missing = [d for d in past if d.isoformat() not in out][::-1]
+    for d in missing[:limit]:
+        day = datetime.combine(d, datetime.min.time())
+        a, b = day.timestamp(), (day + timedelta(days=1)).timestamp()
+        res = _solar_day(setup, inverters, day, _solar_weather(a, b)[1], _solar_log(inverters, a, b), now, None, True)
+        res.pop('curve')
+        out[res['date']] = res
+        db.session.merge(SolarDay(date=res['date'], data_json=json.dumps(res)))
+    if missing[:limit]:
+        try:
+            db.session.commit()
+        except IntegrityError:                   # the poller / another tab stored the same day meanwhile
+            db.session.rollback()
+    if end >= today:
+        out.update({d['date']: {k: v for k, v in d.items() if k != 'curve'} for d in _solar_forecast(now)['days'] if d['date'] >= today.isoformat()})
+    for k in range((end - start).days + 1):
+        d = start + timedelta(days=k)
+        if d >= today and d.isoformat() not in out:
+            kwh, clear = _solar_typical(setup, len(inverters), d.month)
+            out[d.isoformat()] = {'date': d.isoformat(), 'kwh': kwh, 'clear_kwh': clear, 'actual_kwh': None, 'logged_kwh': None, 'limited': 0,
+                                  'cloud': None, 'cold': False, 'typical': True, 'snow': False}
+    return {k: out[k] for k in sorted(out) if start.isoformat() <= k <= end.isoformat()}, max(0, len(missing) - limit)
+
+
+def _solar_days_tick():
+    """From the Solis poller, every minute: stores the finished days that are not in SolarDay yet, a few at a time."""
+    try:
+        yesterday = datetime.now().date() - timedelta(days=1)
+        first = date.fromisoformat(_solar_history()['first'])
+        if SolarDay.query.count() < (yesterday - first).days + 1:
+            _solar_days(first, yesterday, limit=10)
+    except Exception:
+        db.session.rollback()
+        app.logger.warning('solar: storing the past days failed', exc_info=True)
+
+
+def _solar_inverters():
+    return ModbusDevice.query.filter_by(device_type='solis_s6').order_by(ModbusDevice.id).limit(2).all()
+
+
+def _solar_sum(days):
+    """The totals of several days, per slope; actual with the expected kWh of the same hours (logged_kwh)."""
+    days = list(days)
+    if not days:
+        return None
+
+    def total(key):
+        rows = [d[key] for d in days if d[key] is not None]
+        return [round(sum(v), 1) for v in zip(*rows)] if rows else None
+    return {**{k: total(k) for k in ('kwh', 'clear_kwh', 'actual_kwh', 'logged_kwh')}, 'limited': sum(d['limited'] for d in days),
+            'days': len(days), 'logged_days': sum(d['actual_kwh'] is not None for d in days), 'typical_days': sum(d['typical'] for d in days)}
+
+
 def _solar_forecast(now=None):
     """Expected production of the roof (solar.py) from the stored met.no forecast, next to what the inverters really logged.
     {'days': [{date, kwh / clear_kwh / actual_kwh per inverter, cloud, snow, limited, curve [[ts, expected, clear sky, actual] W]}],
      'now': {'<inverter id>-<mppt>': W}, 'snow': [part of the light that reaches the modules, per inverter], 'peak': [kWp]}.
-    `limited` = minutes when a full battery held the panels back; actual is None where there is no log. A day needs known weather over its
-    whole daylight, except today (the hours before the first stored one take that one's clouds)."""
+    The days are _solar_day()s; a future day the forecast does not cover whole is left out."""
     now = now or time.time()
-    inverters = ModbusDevice.query.filter_by(device_type='solis_s6').order_by(ModbusDevice.id).limit(2).all()
+    inverters = _solar_inverters()
     setup = _solar_setup(inverters)
     today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     n = range(len(inverters))
     out = {'today': today.strftime('%Y-%m-%d'), 'days': [], 'now': {}, 'snow': [1.0 for _ in n], 'peak': [round(sum(p[4] for p in setup[0] if p[0] == i) / 1000, 1) for i in n]}
-    first = (today - timedelta(days=SOLAR_PAST_DAYS)).timestamp()
-    weather = WeatherHour.query.filter(WeatherHour.ts >= first - 21600).order_by(WeatherHour.ts).all()
-    if not weather or not setup[0]:
+    if not setup[0]:
         return out
-    times = [r.ts for r in weather]
-
-    def sky(ts, nearest=False):
-        """(cloud %, temperature) between the two forecast rows around ts; None in a gap."""
-        i = bisect_right(times, ts)
-        if 0 < i < len(times) and times[i] - times[i - 1] <= 21600:
-            a, b = weather[i - 1], weather[i]
-            f = (ts - a.ts) / (b.ts - a.ts)
-            return a.cloud + (b.cloud - a.cloud) * f, a.temp + (b.temp - a.temp) * f
-        if nearest or (i == len(times) and ts - times[-1] < 3600):
-            r = weather[min(i, len(times) - 1)]
-            return r.cloud, r.temp
-        return None
-
-    slot = SolisReadingLog.ts // SOLAR_STEP
-    log = {(d, int(t)): (pv or 0.0, soc or 0.0) for d, t, pv, soc in db.session.query(
-        SolisReadingLog.device_id, slot, db.func.avg(SolisReadingLog.pv_power), db.func.max(SolisReadingLog.battery_soc)).filter(
-        SolisReadingLog.device_id.in_([i.id for i in inverters]), SolisReadingLog.ts >= int(first), SolisReadingLog.ts <= int(now)).group_by(
-        SolisReadingLog.device_id, slot)}
+    first = (today - timedelta(days=SOLAR_PAST_DAYS)).timestamp()
+    weather, sky = _solar_weather(first, (today + timedelta(days=SOLAR_NEXT_DAYS + 2)).timestamp())
+    log = _solar_log(inverters, first, now)
 
     def per_inverter(watts):
-        return [sum(w for (s, _), w in watts.items() if s == i) for i in n]
+        return _per_slope(watts, len(inverters))
 
     # snow on the modules: over the last day the frozen panels gave clearly less than they do even under a fully overcast sky
     seen = []
     for t in range(int(now - 86400) // SOLAR_STEP, int(now) // SOLAR_STEP):
         mid = (t + 0.5) * SOLAR_STEP
-        if _sun_at_local(datetime.fromtimestamp(mid))['altitude'] > 10 and sky(mid, True):
-            c, temp = sky(mid, True)
+        if _sun_at_local(datetime.fromtimestamp(mid))['altitude'] > 10 and sky(mid, 86400):
+            c, temp = sky(mid, 86400)
             seen.append((t, temp, per_inverter(_solar_expected(setup, mid, c, temp)), per_inverter(_solar_expected(setup, mid, 100, temp))))
     for i in n:
         rows = [(log[(inverters[i].id, t)][0], temp, e[i], dark[i]) for t, temp, e, dark in seen if (inverters[i].id, t) in log]
@@ -33434,42 +33574,15 @@ def _solar_forecast(now=None):
 
     for k in range(-SOLAR_PAST_DAYS, SOLAR_NEXT_DAYS + 1):
         day, end = today + timedelta(days=k), today + timedelta(days=k + 1)
-        res = {'date': day.strftime('%Y-%m-%d'), 'kwh': [0.0 for _ in n], 'clear_kwh': [0.0 for _ in n], 'actual_kwh': None if k > 0 else [0.0 for _ in n],
-               'limited': 0, 'curve': []}
-        clouds, whole = [], True
-        for t in range(int(day.timestamp()) // SOLAR_STEP, int(end.timestamp()) // SOLAR_STEP):
-            mid = (t + 0.5) * SOLAR_STEP
-            s = sky(mid, k == 0)
-            clear = per_inverter(_solar_expected(setup, mid, 0, s[1] if s else 10))
-            if not any(clear):
-                continue
-            if s is None:
-                whole = False
-                break
-            exp = [w * out['snow'][i] if k >= 0 else w for i, w in enumerate(per_inverter(_solar_expected(setup, mid, *s)))]
-            got = [log.get((inv.id, t)) for inv in inverters] if k <= 0 and mid <= now else []
-            real = sum(g[0] for g in got if g) if any(got) else None
-            for i in n:
-                res['kwh'][i] += exp[i] * SOLAR_STEP / 3.6e6
-                res['clear_kwh'][i] += clear[i] * SOLAR_STEP / 3.6e6
-                if got and got[i]:
-                    res['actual_kwh'][i] += got[i][0] * SOLAR_STEP / 3.6e6
-            if any(g and g[1] >= SOLAR_FULL_SOC and g[0] < 0.6 * exp[i] and exp[i] > 2000 for i, g in enumerate(got)):
-                res['limited'] += SOLAR_STEP // 60
-            clouds.append((s[0], sum(clear), s[1]))
-            res['curve'].append([int(mid), round(sum(exp)), round(sum(clear)), None if real is None else round(real)])
-        if not whole or not res['curve']:
-            continue
-        for key in ('kwh', 'clear_kwh', 'actual_kwh'):
-            res[key] = res[key] and [round(v, 1) for v in res[key]]
-        res['cloud'] = round(sum(c * w for c, w, _ in clouds) / sum(w for _, w, _ in clouds))
-        res['cold'] = sum(t for _, _, t in clouds) / len(clouds) < 6             # lying snow can be the reason too, see `limited`
+        res = _solar_day(setup, inverters, day, sky, log, now, out['snow'] if k >= 0 else None, k <= 0)
+        if k > 0 and res['typical']:
+            continue                             # past the forecast's end: the month and year views fill these in
         falls = [(a, min(b.ts if b else a.ts, end.timestamp()) - a.ts) for a, b in zip(weather, weather[1:] + [None]) if day.timestamp() <= a.ts < end.timestamp()]
         res['snow'] = k >= 0 and sum(a.precip * dt / 3600 for a, dt in falls if a.temp <= 1) >= 2         # mm of water = ~2 cm of fresh snow
         out['days'].append(res)
 
-    s = sky(now, True)
-    for (slope, string), w in _solar_expected(setup, now, *s).items():
+    s = sky(now, 86400)
+    for (slope, string), w in (_solar_expected(setup, now, *s) if s else {}).items():
         if string:
             key = f'{inverters[slope].id}-{(string + 1) // 2}'
             out['now'][key] = out['now'].get(key, 0.0) + w * out['snow'][slope]
@@ -33480,8 +33593,41 @@ def _solar_forecast(now=None):
 @app.route('/admin/solar-roof/forecast')
 @role_required('admin')
 def admin_solar_roof_forecast():
-    """Expected and real production for the roof page: the last week, today and the days of the forecast (_solar_forecast())."""
-    return jsonify(_solar_forecast())
+    """Expected and real production for the roof page and the 3D map: the last week, today and the days of the forecast (_solar_forecast()), or
+    ?date=YYYY-MM-DD one day with its curve, ?month=YYYY-MM its days, ?year=YYYY its months. From the first day of weather.json to the end of next year."""
+    now, first = time.time(), date.fromisoformat(_solar_history()['first'])
+    today = datetime.fromtimestamp(now).date()
+    last = date(today.year + 1, 12, 31)
+    try:
+        if request.args.get('date'):
+            d = date.fromisoformat(request.args['date'])
+            start, end = d, d
+        elif request.args.get('month'):
+            start = date.fromisoformat(request.args['month'] + '-01')
+            end = start.replace(day=calendar.monthrange(start.year, start.month)[1])
+        elif request.args.get('year'):
+            start, end = date(int(request.args['year']), 1, 1), date(int(request.args['year']), 12, 31)
+        else:
+            return jsonify({**_solar_forecast(now), 'first': first.isoformat(), 'last': last.isoformat()})
+    except ValueError:
+        abort(400)
+    if start < first or end > last:
+        abort(400)
+    inverters = _solar_inverters()
+    if not inverters or not _solar_setup(inverters)[0]:
+        return jsonify({'day': None, 'days': [], 'months': [], 'total': None, 'missing': 0})
+    if request.args.get('date'):
+        day = next((d for d in _solar_forecast(now)['days'] if d['date'] == start.isoformat()), None) if abs((start - today).days) <= SOLAR_PAST_DAYS else None
+        if not day:
+            begin = datetime.combine(start, datetime.min.time())
+            a, b = begin.timestamp(), (begin + timedelta(days=1)).timestamp()
+            day = _solar_day(_solar_setup(inverters), inverters, begin, _solar_weather(a, b)[1], _solar_log(inverters, a, b), now, None, start <= today)
+        return jsonify({'day': day})
+    days, missing = _solar_days(start, end, now, limit=31)
+    if request.args.get('month'):
+        return jsonify({'days': list(days.values()), 'total': _solar_sum(days.values()), 'missing': missing})
+    months = [{'month': f'{start.year}-{m:02d}', **s} for m in range(1, 13) if (s := _solar_sum(d for k, d in days.items() if int(k[5:7]) == m))]
+    return jsonify({'months': months, 'total': _solar_sum(days.values()), 'missing': missing})
 
 
 @app.route('/admin/solar-roof/assign', methods=['POST'])

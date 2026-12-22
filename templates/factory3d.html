@@ -36,7 +36,7 @@
         #f3-sunbar .sw { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 6px; border-radius: 2px; }
         @media (max-width: 760px) { #f3-sunbar { box-sizing: border-box; max-width: calc(100% - 24px); } #f3-sunbar canvas { height: 64px !important; } #f3-sunbar:not([hidden]) ~ #f3-solar { box-sizing: border-box; top: auto; bottom: 34px; max-width: calc(100% - 24px); max-height: 17%; } #f3-hint { display: none; } }
         #f3-credit { position: absolute; left: 12px; bottom: 6px; z-index: 4; font-size: 0.68rem; color: var(--text-muted); }
-        #f3-solar { position: absolute; right: 12px; top: 12px; z-index: 5; width: 300px; max-width: 46%; max-height: 80%; overflow-y: auto; background: var(--bg-surface);
+        #f3-solar { position: absolute; right: 12px; top: 12px; z-index: 5; width: {{ '380px' if is_admin else '300px' }}; max-width: 46%; max-height: 80%; overflow-y: auto; background: var(--bg-surface);
                     border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 14px; font-size: 0.85rem; }
         #f3-solar h4 { margin: 0 0 6px; } #f3-solar .sl { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border-color); }
         #f3-solar i { display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; }
@@ -157,7 +157,7 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
             <canvas id="f3-sunyear" style="width:100%;height:96px;cursor:pointer" title="{{ _('Клик = избор на дата и час') }}"></canvas>
             <span style="flex-basis:100%;color:var(--text-muted);font-size:0.78rem"><i class="sw" style="background:#fbbf24"></i>{{ _('пряко слънце върху панелите') }} <i class="sw" style="background:#64748b"></i>{{ _('зад планината') }} <i class="sw" style="background:#8b2f3c"></i>{{ _('засенчен панел') }}</span>
         </div>
-        <div id="f3-solar" hidden></div>
+        <div id="f3-solar" hidden>{% if is_admin %}<details id="f3-expected" open><summary><b>{{ _('Очаквано производство') }}</b></summary><div id="f3-sf"></div></details>{% endif %}<div id="f3-solarnow"></div></div>
         <div id="f3-credit" hidden>{{ _('Релеф') }}: Copernicus DEM GLO-30 © DLR e.V. / Airbus DS · {{ _('Снимка') }}: <a href="https://cloudless.eox.at" style="color:inherit" target="_blank" rel="noopener">EOxCloudless</a> © EOX (Copernicus Sentinel 2016), CC BY 4.0</div>
         <div id="f3-info"></div>
         <div id="f3-hint">{{ _('Влачене - въртене · колело - мащаб · десен бутон - местене · клик върху машина - детайли') }}</div>
@@ -192,6 +192,7 @@ const hallLinks = () => LINKS.map(l => Object.assign({ A: hallEnd(l.a), B: hallE
 </main>
 
 <script src="{{ url_for('static', filename='js/detect_overlay.js') }}"></script>
+{% if is_admin %}<script src="{{ url_for('static', filename='js/poll.js') }}"></script><script src="{{ url_for('static', filename='js/solar_forecast.js') }}"></script>{% endif %}
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -751,6 +752,7 @@ function loadSun() {
     fetch("{{ url_for('api_hall_sun') }}" + (want ? '?date=' + want : '')).then(r => r.json()).then(d => {
         if (want !== (nowMode ? '' : sunDate)) return;            // another date was picked meanwhile
         DAY = d.day; LIT = d.lit; sunDate = d.date; document.getElementById('f3-sundate').value = d.date;
+        if (FORECAST) FORECAST.setDate(nowMode ? null : sunDate);
         const sum = LIT.reduce((s, [a, b]) => s + b - a, 0);
         document.getElementById('f3-sunlit').textContent = LIT.length ? "{{ _('Пряко слънце върху панелите') }}: " + LIT.map(([a, b]) => hm(a) + '–' + hm(b)).join(', ') + ' (' + Math.floor(sum / 60) + ' ' + "{{ _('ч') }}" + ' ' + sum % 60 + ' ' + "{{ _('мин') }}" + ')' : "{{ _('Няма пряко слънце този ден') }}";
         if (nowMode) setSunMinute(d.now.m, d.now); else setSunMinute(Number(document.getElementById('f3-sunmin').value));
@@ -786,14 +788,18 @@ const strMat = {}, greyMat = new THREE.MeshStandardMaterial({ color: 0x5b6573, m
 STR_COL.forEach((c, i) => strMat[i + 1] = new THREE.MeshStandardMaterial({ color: c, metalness: 0.2, roughness: 0.45 }));
 const origCells = SOLARMESH.length ? SOLARMESH[0].material : null;
 let byString = false;
+// expected production (admins): the same block as on the roof page, follows the date of the sun bar
+const FORECAST = IS_ADMIN ? SolarForecast(document.getElementById('f3-sf'), { url: "{{ url_for('admin_solar_roof_forecast') }}", compact: true }) : null;
 function updateSolarCard() {
     const box = document.getElementById('f3-solar'), vis = layerOn('solar') && SOLAR.slopes.length;
-    box.hidden = !vis; if (!vis) return;
+    box.hidden = !vis; if (!vis) { delete box.dataset.on; return; }
     SOLARMESH.forEach(m => m.material = byString && IS_ADMIN ? (strMat[m.userData.item.string] || greyMat) : m.userData.shade.length ? shadeMat : origCells);
     const add = (p, text, css) => { const d = document.createElement('div'); d.textContent = text; if (css) d.style.cssText = css; p.append(d); return d; };
-    box.replaceChildren(); add(box, "☀ {{ _('Соларни панели') }}", 'font-weight:bold;margin-bottom:4px');
+    const now = document.getElementById('f3-solarnow'), was = box.dataset.on; box.dataset.on = '1';
+    if (IS_ADMIN && !was) { if (innerWidth < 760) document.getElementById('f3-expected').open = false; FORECAST.refresh(); }     // a phone starts with it folded
+    now.replaceChildren(); add(now, "☀ {{ _('Соларни панели') }}", 'font-weight:bold;margin-bottom:4px');
     SOLAR.slopes.slice(0, 2).forEach((panels, i) => {
-        const inv = (SOLAR.inv || [])[i] || {}, sl = document.createElement('div'); sl.className = 'sl'; box.append(sl);
+        const inv = (SOLAR.inv || [])[i] || {}, sl = document.createElement('div'); sl.className = 'sl'; now.append(sl);
         add(sl, (inv.name || "{{ _('Скат') }} " + (i + 1)) + ' · ' + (i === 0 ? "{{ _('югозапад') }}" : "{{ _('североизток') }}"), 'font-weight:bold');
         add(sl, panels.length + ' ' + "{{ _('модула') }}" + (inv.model ? ' ' + inv.model : '') + (inv.watt ? ' · ' + (panels.length * inv.watt / 1000).toFixed(1) + ' kWp' : '') + ' · ' + (panels.length * SOLAR.l * SOLAR.w).toFixed(0) + ' м²');
         if (SUN) { const r = irradiance(SUN.az, SUN.alt, FACING[i], TILT_DEG);
@@ -810,7 +816,7 @@ function updateSolarCard() {
     });
     if (IS_ADMIN) {
         const l = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.checked = byString; c.onchange = () => { byString = c.checked; updateSolarCard(); };
-        l.className = 'sl'; l.style.display = 'block'; l.append(c, " {{ _('Оцвети панелите по стринг') }}"); box.append(l);
+        l.className = 'sl'; l.style.display = 'block'; l.append(c, " {{ _('Оцвети панелите по стринг') }}"); now.append(l);
     }
 }
 function pollSolar() {                                   // live string / inverter production (admin); runs while the solar layer or the DC cables are shown

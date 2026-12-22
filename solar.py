@@ -84,16 +84,21 @@ def sun_open(azimuth, over_skyline):
     return min(1.0, over_skyline / 6) if azimuth >= 172 else 1.0
 
 
+def clear_sky(alt, day_of_year):
+    """(sine of the altitude, sun above the atmosphere, direct beam, all light on flat ground) under a clear sky, W/m2."""
+    s = math.sin(math.radians(alt))
+    air = 1 / (s + 0.50572 * (alt + 6.07995) ** -1.6364)
+    i0 = 1361 * (1 + 0.033 * math.cos(2 * math.pi * day_of_year / 365))
+    beam = i0 * ((1 - 0.14 * ALTITUDE_KM) * 0.7 ** (air ** 0.678) + 0.14 * ALTITUDE_KM)
+    return s, i0, beam, beam * s + max(0.0, 0.271 * i0 - 0.294 * beam) * s
+
+
 def irradiance(sun, day_of_year, cloud, open_=1.0):
     """W/m2 on the two slopes: ((beam back, beam front), diffuse). sun = {'azimuth', 'altitude'}, cloud 0..1, open_ = sun_open()."""
     alt = sun['altitude']
     if alt <= 0:
         return (0.0, 0.0), 0.0
-    s = math.sin(math.radians(alt))
-    air = 1 / (s + 0.50572 * (alt + 6.07995) ** -1.6364)
-    i0 = 1361 * (1 + 0.033 * math.cos(2 * math.pi * day_of_year / 365))
-    beam = i0 * ((1 - 0.14 * ALTITUDE_KM) * 0.7 ** (air ** 0.678) + 0.14 * ALTITUDE_KM)
-    clear = beam * s + max(0.0, 0.271 * i0 - 0.294 * beam) * s
+    s, i0, beam, clear = clear_sky(alt, day_of_year)
     ghi = clear * (1 - CLOUD_A * min(1.0, max(0.0, cloud)) ** CLOUD_B)
     kt = ghi / (i0 * s)
     if kt <= 0.22:

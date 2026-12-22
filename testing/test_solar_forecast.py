@@ -3,10 +3,11 @@ forecast (WeatherHour) and /admin/solar-roof/forecast (expected next to the inve
 
     python -m pytest testing/test_solar_forecast.py -q
 """
+import json
 import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -14,7 +15,7 @@ from flask import g
 
 import app as appmod
 import solar
-from app import app, db, ModbusDevice, SolarPanel, SolarPanelModel, SolisReadingLog, User, WeatherHour, _solar_forecast, _weather_store
+from app import app, db, ModbusDevice, SolarPanel, SolarPanelModel, SolarDay, SolisReadingLog, User, WeatherHour, _solar_days, _solar_forecast, _solar_sum, _weather_store
 
 app.config['WTF_CSRF_ENABLED'] = False
 PANELS = tuple((s, r, c, 1, 575.0) for s in (0, 1) for r in range(1, 6) for c in range(1, 18))
@@ -105,7 +106,8 @@ def test_forecast_days_and_actual(roof):
     log_day(roof, datetime(2026, 11, 7), 1.0)
     f = _solar_forecast(NOW)
     days = {d['date']: d for d in f['days']}
-    assert list(days) == ['2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11']          # no past weather = no past days
+    assert list(days)[-1] == '2026-11-11' and len(days) == 12                                  # a week back (satellite weather) + today + 4
+    assert not days['2026-11-03']['typical'] and days['2026-11-03']['actual_kwh'] is None
     d = days[f['today']]
     assert f['snow'] == [1, 1] and d['limited'] == 0 and not d['snow'] and d['cloud'] == 20 and f['peak'] == [48.9, 48.9]
     assert 60 < d['kwh'][0] < d['clear_kwh'][0] * 1.05 and d['kwh'][1] < d['kwh'][0]
@@ -119,13 +121,14 @@ def test_full_battery_and_snow(roof):
     _weather_store(raw_forecast(start, rain=0.5, temp=-3.0), now=start)
     log_day(roof, datetime(2026, 11, 7), 0.4, soc=99)
     f = _solar_forecast(NOW)
-    assert f['days'][0]['limited'] > 200 and f['snow'] == [1, 1]            # held back, but more than any overcast day: not snow
-    assert f['days'][1]['snow']                                             # snowfall in the forecast
-    plain = f['days'][1]['kwh']
+    today, tomorrow = f['days'][7], f['days'][8]
+    assert today['limited'] > 200 and f['snow'] == [1, 1]            # held back, but more than any overcast day: not snow
+    assert tomorrow['snow']                                             # snowfall in the forecast
+    plain = tomorrow['kwh']
     db.session.query(SolisReadingLog).delete()
     log_day(roof, datetime(2026, 11, 7), 0.03, soc=99)
     f = _solar_forecast(NOW)
-    assert max(f['snow']) < 0.05 and f['days'][1]['kwh'][0] < 0.05 * plain[0]
+    assert max(f['snow']) < 0.05 and f['days'][8]['kwh'][0] < 0.05 * plain[0]
     WeatherHour.query.update({'temp': 12.0})
     db.session.commit()
     assert _solar_forecast(NOW)['snow'] == [1, 1]                           # too warm for snow
@@ -163,4 +166,36 @@ def test_route_roles_and_no_data(roof):
         r = c.get('/admin/solar-roof/forecast')
         assert (r.status_code == 200) == ok
         if ok:
-            assert r.get_json()['days'] == []
+            assert [d['typical'] for d in r.get_json()['days'][-1:]] == [True]                 # no forecast at all: today is a typical day
+            for bad in ('date=x', 'date=2024-12-31', 'month=2026-13', 'year=2099', 'year=x'):
+                assert c.get('/admin/solar-roof/forecast?' + bad).status_code == 400, bad
+            assert c.get('/admin/solar-roof/forecast?date=2026-06-21').get_json()['day']['kwh'][0] > 100
+
+
+def test_months_years_and_stored_days(roof):
+    log_day(roof, datetime(2026, 11, 3), 0.5)
+    first, last = date(2026, 11, 1), date(2026, 11, 30)
+    days, missing = _solar_days(first, last, NOW)
+    assert len(days) == 30 and missing == 0 and SolarDay.query.count() == 6             # only finished days are stored
+    third = days['2026-11-03']
+    assert third['actual_kwh'][0] > 0 and third['logged_kwh'][0] <= third['kwh'][0] and not third['typical']
+    assert days['2026-11-20']['typical'] and days['2026-11-20']['actual_kwh'] is None
+    total = _solar_sum(days.values())
+    assert total['logged_days'] == 1 and total['actual_kwh'] == third['actual_kwh'] and total['logged_kwh'] == third['logged_kwh']
+    assert total['kwh'][0] == pytest.approx(sum(d['kwh'][0] for d in days.values()), abs=0.1) and total['typical_days'] == 19
+    # a stored day is not computed again; a long range is filled a few days at a time, the newest first
+    db.session.get(SolarDay, '2026-11-03').data_json = json.dumps({**third, 'kwh': [1, 1]})
+    db.session.commit()
+    assert _solar_days(first, last, NOW)[0]['2026-11-03']['kwh'] == [1, 1]
+    days, missing = _solar_days(date(2026, 10, 1), date(2026, 10, 31), NOW, limit=4)
+    assert missing == 27 and list(days) == ['2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31']
+
+
+def test_year_is_plausible(roof):
+    setup = appmod._solar_setup(ModbusDevice.query.order_by(ModbusDevice.id).all())
+    year = [sum(appmod._solar_typical(setup, 2, m)[0]) * 30.4 for m in range(1, 13)]
+    assert max(year) == max(year[4:8]) and min(year) in (year[0], year[11])             # summer high, midwinter low
+    assert 900 < sum(year) / (2 * 85 * 0.575) < 1450                                    # kWh per kWp a year at this latitude
+    h = appmod._solar_history()
+    assert h['first'] == '2025-01-01' and len(h['typical']) == 12 and all(len(t['cloud']) == 8 for t in h['typical'])
+    assert all(d is None or (0 <= d[0] <= 100 and -30 < d[1] < 45) for d in h['days'])
