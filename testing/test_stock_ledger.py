@@ -365,7 +365,7 @@ def test_detail_history_and_order_filter(env):
     note_id = db.session.get(Order, order_id).issued_note_id
     assert note_id
     printed = c.get(f'/admin/client-delivery-notes/{note_id}/print').get_data(as_text=True)
-    assert f'href="/admin/details/{detail_id}/history?order={order_id}">Проследи</a>' in printed
+    assert 'Проследи' not in printed   # a print document carries no links (owner, 2026-12-22)
 
 
 def test_product_history_page(env):

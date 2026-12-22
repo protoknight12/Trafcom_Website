@@ -14984,7 +14984,6 @@ def admin_client_delivery_note_print(note_id):
     """Browser-print view of a ClientDeliveryNote - mirrors admin_delivery_note_print()."""
     note = ClientDeliveryNote.query.get_or_404(note_id)
     return render_template('admin_client_delivery_note_print.html', note=note, mats=_note_materials(note),
-                           order=Order.query.filter_by(issued_note_id=note.id).first(),   # "Проследи" links
                            client_made=_note_client_material_targets(note),
                            has_declarations=any(it.target_type in ('detail', 'product') for it in note.items))
 
@@ -15956,7 +15955,7 @@ _STOCK_TARGET_MODELS = {v: k for k, v in STOCK_TARGET_TYPES.items()}
 def _stock_history(target_type, target_id, doc_filter=None):
     """A target's ledger rows as display dicts (_describe_movements()), newest first. `balance` = the stock right
     after each row, counted back from today's stock_quantity. doc_filter = (doc_kind, doc_id) keeps only that
-    document's rows (the "Проследи" ?order= link)."""
+    document's rows (the history pages' ?order= filter)."""
     rows = (StockMovement.query.filter_by(target_type=target_type, target_id=target_id)
             .order_by(StockMovement.ts.desc(), StockMovement.id.desc()).all())
     target = db.session.get(_STOCK_TARGET_MODELS[target_type], target_id)
