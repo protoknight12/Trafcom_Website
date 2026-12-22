@@ -59,6 +59,7 @@
                 <label for="detail_manual_price">Цена на детайла (€) - ако не качвате DXF файл</label>
                 <input type="number" id="detail_manual_price" step="0.01" min="0" name="manual_price" placeholder="напр. 25.00">
             </div>
+            <p class="muted" id="detail_client_lot_hint" style="display: none;">Материал на клиента: без ръчна цена - цената е от операциите по-долу (с надбавката на клиента).</p>
             <div class="form-group">
                 <label for="detail_pdf_file">Референтен PDF (по избор)</label>
                 <input type="file" id="detail_pdf_file" name="pdf_file" accept=".pdf">
@@ -354,11 +355,21 @@
     // The manual price only matters when no DXF is uploaded (see
     // admin_add_detail()'s bare-bones fallback) - hide it otherwise so it
     // doesn't look like a second, competing price field.
+    // A client's lot (data-owner on the option) has no manual price either: the price is the
+    // operations x the owner's surcharge (Detail.client_material) - hide the field and clear it.
     function applyDetailManualPriceVisibility() {
         const hasFile = document.getElementById('detail_file').files.length > 0;
-        document.getElementById('detail_manual_price_group').style.display = hasFile ? 'none' : '';
+        const material = document.getElementById('detail_material');
+        const option = material.options[material.selectedIndex];
+        const clientLot = !!(option && option.dataset.owner);
+        const price = document.getElementById('detail_manual_price');
+        document.getElementById('detail_manual_price_group').style.display = (hasFile || clientLot) ? 'none' : '';
+        document.getElementById('detail_client_lot_hint').style.display = (!hasFile && clientLot) ? '' : 'none';
+        if (clientLot) price.value = '';
     }
     document.getElementById('detail_file').addEventListener('change', applyDetailManualPriceVisibility);
+    document.getElementById('detail_material').addEventListener('change', applyDetailManualPriceVisibility);
+    document.getElementById('detail_material').form.addEventListener('reset', function () { setTimeout(applyDetailManualPriceVisibility, 0); });
     applyDetailManualPriceVisibility();
 
     // Another owner = other service rates: relabel both service selects, redo the preview and the pending list.
@@ -390,6 +401,7 @@
             const first = Array.prototype.find.call(select.options, function (o) { return !o.disabled; });
             select.value = first ? first.value : '';
         }
+        applyDetailManualPriceVisibility();
     }
     document.getElementById('detail_owner_client_id').addEventListener('change', applyDetailMaterialOwner);
     document.getElementById('detail_material').form.addEventListener('reset', function () { setTimeout(applyDetailMaterialOwner, 0); });

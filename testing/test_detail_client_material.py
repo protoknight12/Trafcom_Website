@@ -9,6 +9,7 @@ Run with:
 """
 import atexit
 import io
+import json
 import os
 import tempfile
 
@@ -164,7 +165,28 @@ def test_manual_price_on_client_lot_refused(setup):
                                               'manual_price': '50'})
     assert r.status_code == 302
     assert Detail.query.filter_by(name='Ръчен').first() is None
-    assert 'Детайл от материал на клиента няма ръчна цена - качете DXF или добавете операции.' in _flashes(adm)
+    assert any(m.startswith('Детайл от материал на клиента няма ръчна цена') for m in _flashes(adm))
+
+
+def test_no_dxf_blank_price_on_client_lot_prices_operations(setup):
+    """A turned part on the client's bar: no DXF, the price field left blank, operations added
+    in the dialog - the detail is created and priced by the operations x the owner's surcharge."""
+    s = setup
+    adm = _admin()
+    r = adm.post('/admin/details/add', data={
+        'name': 'Струг', 'material': 'steel-a', 'owner_client_id': str(s['a'].id), 'manual_price': '',
+        'operations_json': json.dumps([{'service_id': s['service'].id, 'duration_minutes': 60}])})
+    assert r.status_code == 302
+    d = Detail.query.filter_by(name='Струг').one()
+    assert d.calculated_price == 0 and d.client_material and len(d.operations) == 1
+    assert d.total_price == 69.0
+    r = adm.post('/admin/details/add', data={'name': 'Струг 0', 'material': 'steel-a',
+                                              'owner_client_id': str(s['a'].id), 'manual_price': '0'})
+    assert r.status_code == 302 and Detail.query.filter_by(name='Струг 0').one().calculated_price == 0
+    # our lot: a blank price is still refused
+    r = adm.post('/admin/details/add', data={'name': 'Наш', 'material': 'steel', 'manual_price': ''})
+    assert r.status_code == 302 and Detail.query.filter_by(name='Наш').first() is None
+    assert 'Моля качете .dxf файл или въведете цена на детайла ръчно.' in _flashes(adm)
 
 
 def test_production_wizard_hides_client_material_details(setup):

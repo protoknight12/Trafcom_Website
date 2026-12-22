@@ -17243,8 +17243,13 @@ def admin_add_detail():
 
     manual_price = None
     if not has_dxf:
+        # A client's lot costs nothing for material (Detail.client_material): the price is the
+        # operations x the owner's surcharge, so the field may stay blank (owner, 2026-12-22).
+        manual_price_raw = request.form.get('manual_price', '').strip()
+        if material_row.owner_client_id and not manual_price_raw:
+            manual_price_raw = '0'
         try:
-            manual_price = float(request.form.get('manual_price', ''))
+            manual_price = float(manual_price_raw)
         except ValueError:
             flash('Моля качете .dxf файл или въведете цена на детайла ръчно.', 'danger')
             return redirect(url_for('admin_details'))
@@ -17252,7 +17257,8 @@ def admin_add_detail():
             flash('Цената не може да бъде отрицателна.', 'danger')
             return redirect(url_for('admin_details'))
         if material_row.owner_client_id and manual_price > 0:
-            flash('Детайл от материал на клиента няма ръчна цена - качете DXF или добавете операции.', 'danger')
+            flash('Детайл от материал на клиента няма ръчна цена - оставете цената празна и добавете '
+                  'операции (цената е операциите с надбавката на клиента) или качете DXF.', 'danger')
             return redirect(url_for('admin_details'))
 
     pdf_file = request.files.get('pdf_file')
