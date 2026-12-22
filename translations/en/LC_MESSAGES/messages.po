@@ -2881,3 +2881,38 @@ msgstr "My Library"
 msgid "Изход"
 msgstr "Log out"
 
+msgid "Хале"
+msgstr "Workshop"
+
+msgid "Офис на Трафком ООД"
+msgstr "Trafcom Ltd. office"
+
+msgid "Отзад"
+msgstr "Back"
+
+msgid "покрив"
+msgstr "roof"
+
+msgid "наклон"
+msgstr "tilt"
+
+msgid "Час"
+msgstr "Time"
+
+msgid "други панели"
+msgstr "other panels"
+
+msgid "Предварителен модел: височините, наклоните и мощността на панелите са приблизителни."
+msgstr "Preliminary model: heights, tilts and panel power are approximate."
+
+msgid "3D моделът не се зареди. Презаредете страницата."
+msgstr "The 3D model did not load. Reload the page."
+
+#: templates/factory3d.html
+msgid "Бъдещи панели (зелените)"
+msgstr "Planned panels (green)"
+
+#: templates/factory3d.html
+msgid "Бъдещ соларен панел"
+msgstr "Planned solar panel"
+

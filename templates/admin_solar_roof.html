@@ -252,6 +252,10 @@
         .roof-sunbar canvas { width: 100%; height: 110px; cursor: pointer; }
         .roof-sunbar .sw { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 10px; border-radius: 2px; }
         .panel-cell.shaded::after { content: ''; position: absolute; inset: -2px; background: rgba(139, 47, 60, 0.82); border-radius: 2px; pointer-events: none; }
+        /* planned modules (plannedPanels() in sun_shade.js): not .panel-cell, so selection, shade and counts skip them */
+        .plan-cell { position: absolute; top: 50%; transform: translateY(-50%); box-sizing: border-box; width: calc(46px * var(--roof-zoom, 1)); height: calc(21.4px * var(--roof-zoom, 1)); border: 2px dashed #16a34a; border-radius: 2px;
+            background: rgba(220, 252, 231, 0.88); color: #14532d; font-size: calc(11px * var(--roof-zoom, 1)); font-weight: 700; display: flex; align-items: center; justify-content: center; cursor: help; z-index: 2; }
+        .plan-off .plan-cell { display: none; }
         .roof-obj { position: absolute; background: var(--text-muted); color: var(--bg-surface); font-size: 0.7rem; display: flex; align-items: center; justify-content: center; border-radius: 2px; opacity: 0.85; pointer-events: none; }
     </style>
     <script type="importmap">
@@ -278,6 +282,7 @@
     <section class="admin-card">
         <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;">
             <h3 style="margin: 0;">Покрив - соларни панели</h3>
+            <a href="{{ url_for('admin_office_roof') }}" class="text-small" target="_top" style="margin-left: auto; color: var(--accent-primary);">🏢 Покривът на офиса</a>
             <a href="{{ url_for('admin_power') }}" id="backLink" class="text-small">&larr; Назад</a>
         </div>
         <p class="section-subtitle">
@@ -317,6 +322,9 @@
             <span><span class="swatch str-6" style="background-color:#b8790a;"></span> стринг 6</span>
             <span><span class="swatch str-7" style="background-color:#c8a2fa;"></span> MPPT4 &middot; стринг 7</span>
             <span><span class="swatch str-8" style="background-color:#7c3aed;"></span> стринг 8</span>
+            {% if inverters|length > 1 %}
+            <label style="cursor:pointer;"><input type="checkbox" id="planToggle" checked> <span class="swatch" style="background-color:#dcfce7;border:2px dashed #16a34a;"></span> Бъдещи панели <span id="planInfo"></span></label>
+            {% endif %}
         </div>
 
         <div class="roof-toolbar">
@@ -661,6 +669,7 @@
             } else {
                 html += '<div class="rt-row">Стринг <span>няма</span></div>';
             }
+            if (cell.dataset.future) html += '<div class="rt-row">След разширението <span>стринг ' + cell.dataset.future + '</span></div>';
             // Same cosine-law figure driving the ray overlay/slope readout
             // (see updateSunSimulation()) - shown per-panel too since every
             // panel on this slope shares the one tilt/facing assumption.
@@ -1173,7 +1182,7 @@
 import * as THREE from 'three';
 import { loadGltf } from "{{ url_for('static', filename='js/hall_models.js') }}";
 import { terrain } from "{{ url_for('static', filename='js/hall_terrain.js') }}";
-import { sunVector, slopeGroup, modulePos, solarX, roofCasters, panelShade, hm, drawSunYear, pickSunYear } from "{{ url_for('static', filename='js/sun_shade.js') }}";
+import { sunVector, slopeGroup, modulePos, solarX, roofCasters, panelShade, plannedPanels, REWIRED, hm, drawSunYear, pickSunYear } from "{{ url_for('static', filename='js/sun_shade.js') }}";
 
 const ROOF = {{ roof|tojson }}, DIM = { W: 56, D: 12, H: 5, l: ROOF.l, w: ROOF.w }, $ = id => document.getElementById(id);
 const CAUSE = { mountain: 'планината', cap: 'шапката на покрива', chimney: 'комина', block: 'съседна сграда' };
@@ -1194,6 +1203,20 @@ document.querySelectorAll('.roof-slope').forEach((el, i) => {
     grid.style.position = 'relative';
     if (i === 0) obj(39.75, 4.5, 'шапка', 'bottom:0;top:' + zoomed(-0.75)); else obj(39.33, 0.45, '', 'top:' + zoomed(-0.87) + ';height:' + zoomed(0.45) + ';border-radius:50%');
 });
+if (ids.length > 1) {                                          // the planned modules: dashed cells with the number of their future string
+    const plan = plannedPanels(DIM.l), stage = $('roofMapStage'), box = $('planToggle'), KEY = 'trafcom_roof_plan_off';
+    document.querySelectorAll('.roof-slope').forEach((el, i) => (plan[i] || []).forEach(([r, x, n]) => {
+        const row = el.querySelector('.roof-row[data-row="' + r + '"]'); if (!row) return;
+        const c = document.createElement('div'); c.className = 'plan-cell'; c.textContent = n; c.title = 'Бъдещ панел · ред ' + r + ' · стринг ' + n + ' · ' + ROOF.watts[i] + ' W';
+        c.style.left = 'calc(30px + ' + (2 + x * PX).toFixed(1) + 'px * var(--roof-zoom, 1))'; row.style.position = 'relative'; row.append(c);
+    }));
+    REWIRED.forEach((list, i) => list.forEach(([r, k, n]) => { const m = mods.find(o => o.userData.slope === i && o.userData.cell.dataset.row == r && o.userData.cell.dataset.col == k); if (m) m.userData.cell.dataset.future = n; }));
+    const kwp = plan.reduce((s, p, i) => s + p.length * ROOF.watts[i], 0) / 1000;
+    $('planInfo').textContent = '(' + plan.flat().length + ' бр., +' + kwp.toFixed(1) + ' kWp; числото е стрингът) - не влизат в производството и броя';
+    const set = on => { stage.classList.toggle('plan-off', !on); try { localStorage.setItem(KEY, on ? '' : '1'); } catch (e) { } };
+    try { box.checked = !localStorage.getItem(KEY); } catch (e) { }
+    set(box.checked); box.onchange = () => set(box.checked);
+}
 const casters = [...roofCasters(DIM), ...ROOF.blocks.map(([x, z, w, d, y, h]) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d)); m.position.set(x + w / 2, y + h / 2, z + d / 2); return m; })];
 let MOUNT = null, DAY = [], LIT = [], date = '', now = true, YEAR = [], playing = null;
 

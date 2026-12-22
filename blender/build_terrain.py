@@ -2,7 +2,9 @@
 static/hall3d/horizon.json (how high the skyline stands, one value per half degree of compass azimuth - the server decides with
 it when the mountain hides the sun). Run (downloads ~170 MB of elevation data into <work dir> the first time):
 
-    blender -b --factory-startup -P blender/build_terrain.py -- <work dir>
+    blender -b --factory-startup -P blender/build_terrain.py -- <work dir> [office]
+
+With `office` the same two files for the office, from its own viewpoint, into static/hall3d/office/ (place and axes from its site.json).
 
 Open data, credited on the map: Copernicus GLO-30 elevation (ESA / Airbus) and EOxCloudless 2016 imagery (EOX, CC BY 4.0).
 Checked 2026-12-22 against Google Earth's skyline seen from the roof: 0.2 deg east-south, 0.6 deg south-west (rms)."""
@@ -24,6 +26,14 @@ KX = KY * math.cos(math.radians(LAT))
 R0, GROW, RINGS, SPOKES = 60, 1.04, 135, 360         # polar grid: ring i at R0 * GROW^i metres (the last ~11.5 km); the page knows these too
 HALF = 12000                                         # half side of the picture, metres
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d')
+FLAT, SINK, STREET, EYE = True, 0.6, None, 6         # the hall's yard is flat; the panels lie ~6 m above the ground
+if 'office' in sys.argv:                             # stands on a slope: the relief starts right at the plot, heights count from the street
+    OUT = os.path.join(OUT, 'office')
+    with open(os.path.join(OUT, 'site.json'), encoding='utf-8') as _f:
+        _s = json.load(_f)
+    LAT, LON, HALL_AZ, (CX, CZ), STREET = _s['lat'], _s['lon'], _s['az'], _s['centre'], _s['street_m']
+    KX = KY * math.cos(math.radians(LAT))
+    FLAT, SINK, EYE = False, 0, 9
 
 
 def fetch(url, path):
@@ -82,12 +92,12 @@ def picture(work):
 
 def build(work):
     at = elevation(work)
-    ground = float(at(np.array(0.), np.array(0.)))
+    ground = float(at(np.array(0.), np.array(0.))) if STREET is None else STREET
     d = np.repeat(R0 * GROW ** np.arange(RINGS), SPOKES)
     az = np.tile(np.arange(SPOKES) * 2 * np.pi / SPOKES, RINGS)      # compass azimuth
     e, n = d * np.sin(az), d * np.cos(az)
-    k = np.clip((d - 200) / 140, 0, 1)                               # the yard is flat; the valley floor blends in from 200 to 340 m
-    y = (seen(at(e, n), d) - ground) * k - 0.6
+    k = np.clip((d - 200) / 140, 0, 1) if FLAT else 1                               # the yard is flat; the valley floor blends in from 200 to 340 m
+    y = (seen(at(e, n), d) - ground) * k - SINK
     a = az - math.radians(HALL_AZ)
     x, z = CX + d * np.cos(a), CZ + d * np.sin(a)
     i = np.arange((RINGS - 1) * SPOKES)
@@ -121,7 +131,7 @@ if __name__ == '__main__' and '--' in sys.argv:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     ob, at, ground = build(work)
     with open(os.path.join(OUT, 'horizon.json'), 'w') as f:
-        json.dump(horizon(at, ground + 6), f)                        # the panels lie ~6 m above the ground
+        json.dump(horizon(at, ground + EYE), f)
     bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, 'terrain.glb'), export_format='GLB', export_image_format='AUTO',
                               export_draco_mesh_compression_enable=True, export_draco_position_quantization=16)
     print('terrain', ground, os.path.getsize(os.path.join(OUT, 'terrain.glb')))

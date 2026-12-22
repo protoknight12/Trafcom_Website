@@ -1,5 +1,6 @@
 // "Очаквано производство" of the roof - the one block shared by /admin/solar-roof and the 3D map (/factory3d), admins only.
 //   var sf = SolarForecast(element, {url: '/admin/solar-roof/forecast', compact: bool, onData: function (data) {}});
+//   office: true = the second place (/admin/office-roof): one inverter, so no split by slope, and its own "Как се смята"
 //   sf.setDate('YYYY-MM-DD')  - show that day (the page's sun date changed); null = back to today
 //   sf.refresh()              - load again and redraw (also after the block was hidden)
 // Day (curve + the days of the forecast), month (bars per day) and year (bars per month), any date from the server's `first` to `last`.
@@ -17,7 +18,7 @@ var SolarForecast = (function () {
         '.sf-plot{position:relative}.sf-plot canvas{width:100%;height:240px;display:block}.sf.compact canvas{height:150px}.sf.compact .sf-day{flex:0 0 92px;padding:6px 8px}' +
         '.sf-tip{position:absolute;top:6px;left:0;display:none;pointer-events:none;z-index:5;padding:6px 9px;font-size:.78rem;white-space:nowrap;background:var(--bg-surface);border:1px solid var(--border-color);border-radius:4px}' +
         '.sf details{margin-top:8px}.sf summary{cursor:pointer}.sf.compact table{font-size:.72rem}.sf.compact .sf-bar{gap:4px;margin-top:6px}.sf.compact .sf-bar button,.sf.compact .sf-bar input,.sf.compact .sf-bar select{padding:3px 7px;font-size:.78rem}';
-    var WEEK = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'], SLOPES = ['Заден скат', 'Преден скат'];
+    var WEEK = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
     var MONTHS = ['януари', 'февруари', 'март', 'април', 'май', 'юни', 'юли', 'август', 'септември', 'октомври', 'ноември', 'декември'];
     var HTML = '<div class="sf-bar"><button type="button" data-mode="day">Ден</button><button type="button" data-mode="month">Месец</button><button type="button" data-mode="year">Година</button>' +
         '<button type="button" data-go="-1" aria-label="Назад">‹</button><input type="date" aria-label="Дата"><select class="sf-m" aria-label="Месец"></select><select class="sf-y" aria-label="Година"></select>' +
@@ -27,7 +28,7 @@ var SolarForecast = (function () {
         '<span><i style="border-color:var(--text-muted);border-top-style:dashed"></i>При ясно небе, без сняг</span></div>' +
         '<div class="sf-plot"><canvas role="img" aria-label="Очаквано и реално производство"></canvas><div class="sf-tip"></div></div>' +
         '<div class="sf-note sf-extra" hidden></div><details class="sf-table"><summary>Таблица</summary><div class="table-responsive"><table class="users-table" data-table-tools="off"></table></div></details>' +
-        '<details><summary>Как се смята</summary><div class="sf-note">Влизат мощността и мястото на всеки модул, сенките от планините, шапката и комина, облаците и температурата. ' +
+        '<details><summary>Как се смята</summary><div class="sf-note sf-how">Влизат мощността и мястото на всеки модул, сенките от планините, шапката и комина, облаците и температурата. ' +
         'Облаците за днес и напред са от прогнозата. За минали дни са от последната прогноза преди часа, а за дните преди 22.12.2026 от сателитни данни. Където няма данни, е показан обичаен ден за месеца по годините 2006-2026. ' +
         'При проверка с реалното производство през септември, с действителните облаци, един ден се разминава средно с около 23&nbsp;%. През октомври и ноември реалното е с 13-21&nbsp;% под сметнатото. ' +
         'Данни за времето: MET Norway (CC BY 4.0), NASA POWER.</div></details></div>';
@@ -44,6 +45,11 @@ var SolarForecast = (function () {
         if (!document.getElementById('sf-css')) { var st = document.createElement('style'); st.id = 'sf-css'; st.textContent = css; document.head.appendChild(st); }
         root.classList.add('sf'); if (opt.compact) root.classList.add('compact');
         root.innerHTML = HTML;
+        var SLOPES = opt.office ? [] : ['Заден скат', 'Преден скат'];
+        if (opt.office) root.querySelector('.sf-how').innerHTML = 'Влизат мощността, мястото и наклонът на всеки модул, сенките от планините, покривите и комините, облаците и температурата. ' +
+            'Облаците за днес и напред са от прогнозата, за минали дни от сателитни данни. Където няма данни, е показан обичаен ден за месеца по годините 2006-2026. ' +
+            'Сметката е намалена с 15&nbsp;%, за да излезе колкото реалното от март до ноември 2026: така всеки от тези месеци се разминава с до 5&nbsp;%. Снегът не влиза в миналите дни, затова през зимата реалното може да е много по-малко. ' +
+            'Реалното за завършен ден е от FusionSolar. Данни за времето: MET Norway (CC BY 4.0), NASA POWER.';
         var q = function (s) { return root.querySelector(s); }, cv = q('canvas'), tip = q('.sf-tip'), dateIn = q('input'), mSel = q('.sf-m'), ySel = q('.sf-y');
         var base = null, mode = 'day', at = null, follow = true, view = null, zoom = null, map = null, hover = null, serial = 0, given = null;   // follow = stay on today when the day changes
         mSel.innerHTML = MONTHS.map(function (m, i) { return '<option value="' + pad(i + 1) + '">' + m + '</option>'; }).join('');
@@ -100,18 +106,18 @@ var SolarForecast = (function () {
             box.scrollLeft = left;
             var on = box.querySelector('[aria-pressed="true"]');
             if (first && on) box.scrollLeft = on.offsetLeft - box.children[0].offsetLeft - 8;
-            var snowy = base.snow.map(function (v, i) { return v < 1 ? SLOPES[i].toLowerCase() + ' ' + Math.round(v * 100) + ' %' : ''; }).filter(Boolean);
+            var snowy = base.snow.map(function (v, i) { return v < 1 ? (SLOPES[i] ? SLOPES[i].toLowerCase() + ' ' : '') + Math.round(v * 100) + ' %' : ''; }).filter(Boolean);
             q('.sf-snow').hidden = !snowy.length || !(day && at >= now);
             q('.sf-snow').textContent = 'По производството от последното денонощие изглежда, че има сняг върху панелите. Прогнозата е намалена до: ' + snowy.join(', ') + ' от нормалното. Когато снегът падне, сама се връща.';
             var t = day ? view.day : view.total, extra = [];
             if (!t) { q('.sf-head').textContent = 'Няма данни.'; map = null; cv.width = cv.width; return; }
             var name = day ? (at === now ? 'Днес' : dayName(at) + '.' + at.slice(0, 4)) : mode === 'month' ? MONTHS[+at.slice(5, 7) - 1] + ' ' + at.slice(0, 4) : at.slice(0, 4) + ' г.';
-            q('.sf-head').innerHTML = '<span>' + name + ': очаквано <b>' + kwh(sum(t.kwh)) + '</b></span>' + t.kwh.map(function (v, i) { return '<span>' + SLOPES[i] + ' <b>' + kwh(v) + '</b></span>'; }).join('') +
+            q('.sf-head').innerHTML = '<span>' + name + ': очаквано <b>' + kwh(sum(t.kwh)) + '</b></span>' + SLOPES.map(function (n, i) { return '<span>' + n + ' <b>' + kwh(t.kwh[i]) + '</b></span>'; }).join('') +
                 (t.actual_kwh ? '<span>' + (day && at < now ? 'Реално' : 'Реално досега') + ' <b>' + kwh(sum(t.actual_kwh)) + '</b> (очаквано за същите часове <b>' + kwh(sum(t.logged_kwh)) + '</b>)</span>' : '') +
                 '<span>При ясно небе <b>' + kwh(sum(t.clear_kwh)) + '</b></span>';
             if (day && t.typical) extra.push('За този ден няма данни за времето: показан е обичаен ден за месеца.');
             if (!day && t.typical_days) extra.push(t.typical_days + (t.typical_days === 1 ? ' ден е' : ' дни са') + ' по обичайното време за месеца (по-бледите стълбчета).');
-            if (!day && t.actual_kwh && t.logged_days < t.days) extra.push('Реалното е от ' + t.logged_days + (t.logged_days === 1 ? ' ден' : ' дни') + ', за които има запис от инверторите (от 5.09.2026 нататък).');
+            if (!day && t.actual_kwh && t.logged_days < t.days) extra.push('Реалното е от ' + t.logged_days + (t.logged_days === 1 ? ' ден' : ' дни') + (opt.office ? ', за които има данни от FusionSolar.' : ', за които има запис от инверторите (от 5.09.2026 нататък).'));
             if (t.limited) extra.push('Около ' + Math.round(t.limited / 60) + ' ч реалното е под очакваното при пълна батерия: инверторите ограничават панелите, защото към мрежата не се отдава.' +
                 (day ? t.cold ? ' В студен ден причината може да е и сняг върху панелите.' : '' : ' В студени дни причината може да е и сняг.'));
             if (view.missing) extra.push('Още ' + view.missing + ' минали дни се пресмятат и липсват тук. Отворете пак след малко.');
@@ -119,7 +125,7 @@ var SolarForecast = (function () {
             var rows = day ? base.days.map(function (d) { return {name: dayName(d.date), d: d}; }) : items();
             q('.sf-table').style.display = day && !on ? 'none' : '';
             q('table').innerHTML = '<thead><tr><th></th>' + SLOPES.map(function (n) { return '<th>' + n + '</th>'; }).join('') + '<th>Очаквано</th><th>Реално</th><th>При ясно небе</th></tr></thead><tbody>' + rows.map(function (r) {
-                return '<tr><td>' + r.name + '</td>' + r.d.kwh.map(function (v) { return '<td>' + kwh(v) + '</td>'; }).join('') + '<td>' + kwh(sum(r.d.kwh)) + '</td><td>' + kwh(sum(r.d.actual_kwh)) + '</td><td>' + kwh(sum(r.d.clear_kwh)) + '</td></tr>';
+                return '<tr><td>' + r.name + '</td>' + SLOPES.map(function (n, i) { return '<td>' + kwh(r.d.kwh[i]) + '</td>'; }).join('') + '<td>' + kwh(sum(r.d.kwh)) + '</td><td>' + kwh(sum(r.d.actual_kwh)) + '</td><td>' + kwh(sum(r.d.clear_kwh)) + '</td></tr>';
             }).join('') + '</tbody>';
             draw();
         }

@@ -4,8 +4,8 @@ import * as THREE from 'three';
 
 export const RISE = 1.2, HALL_AZ = 307;                        // ridge above the eave; compass direction of the hall's +X (satellite picture, 2026-12-22)
 
-export function sunVector(az, alt) {                           // unit vector towards the sun
-    const a = (az - HALL_AZ) * Math.PI / 180, h = alt * Math.PI / 180;
+export function sunVector(az, alt, x = HALL_AZ) {              // unit vector towards the sun; x = compass direction of +X (default: the hall's)
+    const a = (az - x) * Math.PI / 180, h = alt * Math.PI / 180;
     return new THREE.Vector3(Math.cos(a) * Math.cos(h), Math.sin(h), Math.sin(a) * Math.cos(h));
 }
 
@@ -18,15 +18,27 @@ export function solarX(back, row, col, l) {
     return (back ? 28.1 : 28.3) + (col - 12) * l;
 }
 
+// Modules the owner plans to add (2026-12-22, 10 back + 24 front): [row, start along X in m, future string] per slope. Only drawn on the two maps for
+// admins - not SolarPanel rows, so no count, shade or expected production sees them. Once mounted: SolarPanel rows + their columns in solarX() / solar.py.
+// REWIRED = mounted modules that change their string then: [row, col, future string].
+export function plannedPanels(l) {
+    const rows = [1, 2, 3, 4, 5], end = 28.3 + 6 * l;          // end of the front slope's last full column
+    return [
+        [...rows.map(r => [r, 2.6 - l, 6 - r]), ...[1, 2, 3, 4].map(r => [r, 28.1 + 3 * l, 6 - r]), [1, 48.1 - l, 6]],
+        [0, 1, 2, 3, 4].flatMap(k => rows.filter(r => k || r < 5).map(r => [r, end + k * l, k < 2 ? 8 : 6])),
+    ];
+}
+export const REWIRED = [[[5, 15, 1]], [[5, 18, 8]]];
+
 export function slopeGroup(i, { W, D, H }) {                   // empty group lying on slope i; modulePos() is in its coordinates
     const g = new THREE.Group(), s = i === 0 ? -1 : 1;
     g.position.set(W / 2, H + RISE / 2 + 0.05, D / 2 + s * D / 4);
     g.rotation.x = s * Math.atan2(RISE, D / 2);
     return g;
 }
-export function modulePos(i, row, col, { W, D, l, w }) {
+export function modulePos(i, row, col, { W, D, l, w }, x0 = solarX(i === 0, row, col, l)) {
     const run = Math.hypot(D / 2, RISE), d = 0.3 + (row - 0.5) * w;      // d = distance from the ridge along the slope
-    return new THREE.Vector3(solarX(i === 0, row, col, l) + l / 2 - W / 2, 0.16, i === 0 ? run / 2 - d : d - run / 2);
+    return new THREE.Vector3(x0 + l / 2 - W / 2, 0.16, i === 0 ? run / 2 - d : d - run / 2);
 }
 
 // the raised cap on the back slope: nearly flat, level with the ridge, ~1 m above the slope at the eave and 0.7 m past the wall (by its shadow); and the chimney
@@ -45,8 +57,8 @@ export function roofCasters({ D, H }, capMat, trimMat) {
 // 5 points of every module are checked against the mountains (blocked(p, v), see hall_terrain.js; null = only `behind` is known) and the casters.
 // modules: objects with userData.slope; each gets userData.shade = [causes]. Result per slope: {total, shaded, light: sunlit part of the points, by: {cause: modules}}
 const ray = new THREE.Raycaster(), P = new THREE.Vector3();
-export function panelShade(modules, casters, v, { l, w, blocked = null, behind = false }) {
-    const res = [0, 1].map(() => ({ total: 0, shaded: 0, light: 0, by: {} })), x = l * 0.45, z = w * 0.45;
+export function panelShade(modules, casters, v, { l, w, blocked = null, behind = false, slopes = 2 }) {
+    const res = Array.from({ length: slopes }, () => ({ total: 0, shaded: 0, light: 0, by: {} })), x = l * 0.45, z = w * 0.45;
     let sunny = !blocked && !behind;
     casters.forEach(c => c.updateWorldMatrix(true, false));
     modules.forEach(m => {

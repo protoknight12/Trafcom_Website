@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>Покрив на офиса - соларни панели - TRAFCOM</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+        .or-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 12px 0; padding: 10px 12px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-size: .85rem; }
+        .or-bar input, .or-bar select { width: auto; max-width: 100%; min-width: 0; margin: 0; padding: 5px 8px; background: var(--bg-surface); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 4px; }
+        .or-bar input[type=number] { width: 5.2em; }
+        .or-bar button { margin: 0; }
+        .or-bar label { max-width: 100%; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+        .or-bar .arrow { width: 34px; height: 34px; padding: 0; }
+        .or-note { border-left: 3px solid var(--accent-primary); }
+        [hidden] { display: none !important; }
+        #orErr { color: #e0566a; }
+        #orPlan { display: block; width: 100%; max-height: 78vh; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); user-select: none; }
+        #orPlan .roof { fill: rgba(150, 95, 70, .28); stroke: var(--text-muted); stroke-width: .06; }
+        #orPlan .roof.open { fill: rgba(150, 95, 70, .12); stroke-dasharray: .3 .2; }
+        #orPlan .roof.rack { fill: rgba(140, 150, 165, .22); stroke-width: .04; }
+        #orPlan .plot { fill: none; stroke: #ffa21f; stroke-width: .1; }
+        #orPlan .chim { fill: var(--text-muted); }
+        #orPlan .m { stroke: #0b1730; stroke-width: .06; }
+        #orPlan .m.sel { stroke: #fff; stroke-width: .16; }
+        #orPlan.edit .m, #orPlan.edit .fl { cursor: pointer; }
+        #orPlan.edit { touch-action: none; }
+        #orPlan .cur .m { stroke: var(--accent-primary); stroke-width: .14; }
+        #orPlan text { fill: var(--text-main); font: 600 .85px sans-serif; text-anchor: middle; dominant-baseline: middle; paint-order: stroke; stroke: var(--bg-surface); stroke-width: .22; }
+        .or-dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+        .or-links a { color: var(--accent-primary); }
+        .or-block { margin-top: 20px; padding: 14px 16px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); }
+    </style>
+</head>
+<body>
+{% include 'partials/navbar.html' %}
+<main class="admin-container">
+    <section class="admin-card">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;">
+            <h3 style="margin: 0;">Покрив на офиса - соларни панели</h3>
+            <span class="text-small or-links"><a href="{{ url_for('factory3d', site='office') }}">🏢 Офисът в 3D</a> &middot; <a href="{{ url_for('admin_solar_roof') }}">🏭 Покривът на халето</a></span>
+        </div>
+        <p class="section-subtitle" style="margin-top: 10px;"><span id="orSum"></span> Инвертор {{ site.inverter }}: 4 тракера (MPPT) с по 2 входа. Планът е обърнат като изгледа „Отгоре“ в 3D: улицата е долу.</p>
+
+        <div class="or-bar or-note" id="orProposal">
+            <span style="flex: 1 1 300px;">Стринговете са <b>предложение</b>: броят им е сметнат от напреженията, но много разпределения пасват еднакво. Поправете ги по схемата или на място и ги потвърдете.</span>
+            <button type="button" class="btn-secondary" id="orConfirm">Стринговете са верни</button>
+        </div>
+
+        <div class="or-bar">
+            <button type="button" class="btn-secondary" id="orLock">🔓 Отключи за редакция</button>
+            <button type="button" class="btn-secondary" id="orBest" aria-pressed="false">⭐ Най-добро подреждане</button>
+            <span class="ed" hidden><span id="orCount"></span> към
+                <select id="orString" aria-label="Стринг">
+                    {% for n in range(1, 9) %}<option value="{{ n }}">Стринг {{ n }} (PV{{ n }}, MPPT{{ (n + 1) // 2 }})</option>{% endfor %}
+                    <option value="0">без стринг</option>
+                </select></span>
+            <button type="button" class="btn-submit ed" id="orAssign" hidden disabled>💾 Запиши стринга</button>
+            <button type="button" class="btn-secondary ed" id="orClear" hidden disabled>Изчисти избора</button>
+            <label class="ed" hidden>Мощност на панел <input type="number" id="orWatt" min="50" max="1000" step="1"> W</label>
+            <button type="button" class="btn-secondary ed" id="orWattSave" hidden>Запиши</button>
+            <span id="orErr" role="alert"></span>
+        </div>
+        <div class="or-bar ed" hidden>
+            <label>Поле <select id="orField"></select></label>
+            <label>Редове <input type="number" id="orRows" min="1" max="6"></label>
+            <label>Панели в ред <input type="number" id="orN" min="1" max="40"></label>
+            <span>Премести с 10 см:
+                <button type="button" class="btn-secondary arrow" data-dx="-1" data-dy="0" aria-label="Наляво">←</button>
+                <button type="button" class="btn-secondary arrow" data-dx="1" data-dy="0" aria-label="Надясно">→</button>
+                <button type="button" class="btn-secondary arrow" data-dx="0" data-dy="1" aria-label="Нагоре">↑</button>
+                <button type="button" class="btn-secondary arrow" data-dx="0" data-dy="-1" aria-label="Надолу">↓</button></span>
+            <button type="button" class="btn-submit" id="orFieldSave">💾 Запиши полето</button>
+            <button type="button" class="btn-secondary" id="orFieldReset">Върни първоначалното</button>
+        </div>
+        <p class="text-small ed" hidden>Влачете върху панелите, за да ги изберете. Натиснете името на поле (A1, B1...), за да изберете цялото.</p>
+
+        <div class="or-bar or-note" id="orBestNote" hidden>
+            <span>Показан е <b>препоръчан вариант</b>, а не сегашното свързване; нищо не се записва. Във всеки стринг има само панели с една посока, а двата стринга на MPPT3 са еднакво дълги. По модела дава около 1,2% повече на година от предложеното разпределение. Преди 22 панела в един стринг проверете Voc на етикета: до около 44 V; иначе MPPT1 става 2 × 11.</span>
+        </div>
+
+        <svg id="orPlan" role="img" aria-label="План на покрива"></svg>
+
+        <div class="table-responsive" style="margin-top: 16px;">
+            <table class="users-table" id="orStrings" data-table-tools="off"></table>
+        </div>
+        <p class="text-small" id="orAge"></p>
+
+        <div class="or-block">
+            <div style="font-weight: 700; margin-bottom: 8px;">Очаквано производство</div>
+            <div id="sfRoot"></div>
+        </div>
+        <p class="text-small">Приети стойности: {{ site.assumed|join('; ') }}. Рамките под панелите в 3D модела не се местят с полето: те се обновяват с нов модел.</p>
+    </section>
+</main>
+<script src="{{ url_for('static', filename='js/poll.js') }}"></script>
+<script src="{{ url_for('static', filename='js/solar_forecast.js') }}"></script>
+<script>
+(function () {
+    var CSRF = '{{ csrf_token() }}', NS = 'http://www.w3.org/2000/svg', $ = function (id) { return document.getElementById(id); };
+    var COLORS = ['#59616c', '#5fd0e0', '#0e6b7a', '#6ee7b7', '#0a7a56', '#fbbf24', '#b8790a', '#c8a2fa', '#7c3aed'];     // 0 = no string; a pair of shades per tracker, like the hall's roof
+    var S = {{ site|tojson }}, plan = $('orPlan'), edit = false, best = false, picked = new Set(), draft = null, live = null, expected = {}, sf = null;
+    // screen: right = Z, up = X (away from the street), like the 3D map's view from above
+    function pt(x, z) { return z.toFixed(2) + ',' + (-x).toFixed(2); }
+    function el(name, attrs, parent, text) { var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; parent.append(e); return e; }
+    function num(v, d) { return v == null ? '–' : v.toLocaleString('bg-BG', {minimumFractionDigits: d, maximumFractionDigits: d}); }
+    function wired() { return best ? S.best : S.strings; }                // the strings on the screen: the recommended ones or the real ones
+    function field(id) { return S.fields.find(function (f) { return f.id === id; }); }
+    function down(m) { var n = S.roofs[m.roof].normal, h = Math.hypot(n[0], n[2]); return [n[0] / h, n[2] / h, n[1]]; }        // downhill (x, z), cosine of the tilt
+
+    function draw() {
+        plan.replaceChildren();
+        var xs = S.contour.map(function (p) { return p[0]; }), zs = S.contour.map(function (p) { return p[1]; }), x1 = Math.max.apply(0, xs) + 1, z0 = Math.min.apply(0, zs) - 1;
+        plan.setAttribute('viewBox', [z0, -x1, Math.max.apply(0, zs) + 1 - z0, x1 - Math.min.apply(0, xs) + 1].join(' '));
+        el('polygon', {'class': 'plot', points: S.contour.map(function (p) { return pt(p[0], p[1]); }).join(' ')}, plan);
+        S.roofs.slice().sort(function (a, b) { return (a.kind === 'rack') - (b.kind === 'rack'); }).forEach(function (r) {
+            var p = el('polygon', {'class': 'roof ' + r.kind, points: r.corners.map(function (c) { return pt(c[0], c[2]); }).join(' ')}, plan);
+            el('title', {}, p, r.name + ', наклон ≈ ' + Math.round(r.tilt) + '°');
+        });
+        S.chimneys.forEach(function (c) { el('rect', {'class': 'chim', x: c[1] - 0.3, y: -c[0] - 0.3, width: 0.6, height: 0.6}, plan); });
+        S.fields.forEach(function (f) {
+            var g = el('g', {'data-field': f.id}, plan), sx = 0, sz = 0, n = 0;
+            S.modules.forEach(function (m, i) {
+                if (m.group !== f.id) return;
+                var d = down(m), a = S.module.l / 2 * d[2], b = S.module.w / 2, s = wired()[i];
+                var p = el('polygon', {'class': 'm' + (picked.has(m.key) ? ' sel' : ''), 'data-key': m.key, fill: COLORS[s],
+                    points: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(function (q) { return pt(m.c[0] + d[0] * a * q[0] - d[1] * b * q[1], m.c[2] + d[1] * a * q[0] + d[0] * b * q[1]); }).join(' ')}, g);
+                el('title', {}, p, f.id + ', ред ' + m.row + ', № ' + m.col + ' · ' + (s ? 'стринг ' + s + ' (MPPT' + Math.ceil(s / 2) + ')' : 'без стринг'));
+                sx += m.c[0]; sz += m.c[2]; n++;
+            });
+            el('text', {'class': 'fl', 'data-pick': f.id, x: (sz / n).toFixed(2), y: (-sx / n).toFixed(2)}, g, f.id);
+        });
+        var a = -S.az, N = el('g', {transform: 'translate(' + (z0 + 2.2) + ' ' + (-x1 + 2.4) + ')'}, plan);
+        el('path', {d: 'M0 -1.3 L.45 .8 L0 .4 L-.45 .8 Z', fill: '#e0566a', transform: 'rotate(' + a + ')'}, N);
+        var r = a * Math.PI / 180; el('text', {x: (1.75 * Math.sin(r)).toFixed(2), y: (-1.75 * Math.cos(r)).toFixed(2)}, N, 'С');
+        $('orSum').textContent = S.modules.length + ' панела по ' + S.module.watt + ' W ≈ ' + num(S.modules.length * S.module.watt / 1000, 1) + ' kWp.';
+        $('orProposal').hidden = !S.proposal || best; $('orBestNote').hidden = !best; $('orBest').hidden = !S.best;
+        if (document.activeElement !== $('orWatt')) $('orWatt').value = S.module.watt;
+        showField(); count(); table();
+    }
+    function bestTable() {
+        var rows = '';
+        for (var n = 1; n <= 8; n++) {
+            var f = {}, q = 0;
+            S.best.forEach(function (s, i) { if (s === n) { var g = S.modules[i].group; f[g] = (f[g] || 0) + 1; q++; } });
+            if (q) rows += '<tr><td><span class="or-dot" style="background:' + COLORS[n] + '"></span>Стринг ' + n + ' (PV' + n + ')</td><td>MPPT' + Math.ceil(n / 2) + '</td><td>' + q + '</td><td>' + num(q * S.module.watt / 1000, 2) + ' kWp</td><td>' +
+                Object.keys(f).map(function (g) { return g + ' (' + f[g] + ')'; }).join(' + ') + '</td></tr>';
+        }
+        $('orStrings').innerHTML = '<thead><tr><th>Стринг</th><th>Тракер</th><th>Панели</th><th>Мощност</th><th>Полета</th></tr></thead><tbody>' + rows + '</tbody>';
+        $('orAge').textContent = '';
+    }
+    function table() {
+        if (best) return bestTable();
+        var now = {}, rows = '';
+        ((live && live.now && live.now.strings) || []).forEach(function (s) { now[s.n] = s; });
+        for (var n = 1; n <= 8; n++) {
+            var q = S.strings.filter(function (s) { return s === n; }).length, l = now[n], t = Math.ceil(n / 2), e = expected['0-' + t];
+            if (!q && !(l && l.i > 0)) continue;
+            rows += '<tr><td><span class="or-dot" style="background:' + COLORS[n] + '"></span>Стринг ' + n + '</td><td>MPPT' + t + '</td><td>' + q + '</td><td>' + num(q * S.module.watt / 1000, 2) + ' kWp</td><td>' +
+                (l ? num(l.u, 0) + ' V</td><td>' + num(l.i, 1) + ' A</td><td>' + num(l.u * l.i / 1000, 2) + ' kW' : '–</td><td>–</td><td>–') + '</td><td>' + (l && q && l.u > 100 ? num(l.u / q, 1) + ' V' : '–') + '</td><td>' +
+                (e == null ? '–' : num(e / 1000, 2) + ' kW') + '</td></tr>';
+        }
+        var none = S.strings.filter(function (s) { return !s; }).length;
+        if (none) rows += '<tr><td><span class="or-dot" style="background:' + COLORS[0] + '"></span>Без стринг</td><td>–</td><td>' + none + '</td><td>' + num(none * S.module.watt / 1000, 2) + ' kWp</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>';
+        $('orStrings').innerHTML = '<thead><tr><th>Стринг</th><th>Тракер</th><th>Панели</th><th>Мощност</th><th>Напрежение</th><th>Ток</th><th>Сега</th><th title="При верен брой панели стойността е близка за всички стрингове">На панел</th><th>Очаквано сега за тракера</th></tr></thead><tbody>' + rows + '</tbody>';
+        $('orAge').textContent = live && live.now ? 'Данни от FusionSolar отпреди ' + Math.round(live.age / 60) + ' мин. Напрежението на панел трябва да е близко за всички стрингове: ако един се отличава, броят му панели вероятно не е верен.' : 'Още няма данни от FusionSolar.';
+    }
+
+    // ---- editing ----
+    function count() { $('orCount').textContent = picked.size + (picked.size === 1 ? ' избран панел' : ' избрани панела'); $('orAssign').disabled = $('orClear').disabled = !picked.size; }
+    function setEdit(on) {
+        edit = on; if (on) setBest(false); plan.classList.toggle('edit', on); $('orLock').textContent = on ? '🔒 Заключи' : '🔓 Отключи за редакция';
+        document.querySelectorAll('.ed').forEach(function (e) { e.hidden = !on; });
+        if (!on) { picked.clear(); draft = null; $('orErr').textContent = ''; }
+        draw();
+    }
+    function setBest(on) { best = on; $('orBest').textContent = on ? '↩ Покажи сегашното' : '⭐ Най-добро подреждане'; $('orBest').setAttribute('aria-pressed', on); }
+    function pick(key, on) { if (on) picked.add(key); else picked.delete(key); plan.querySelector('[data-key="' + key + '"]').classList.toggle('sel', on); count(); }
+    var painting = null;
+    plan.addEventListener('pointerdown', function (e) {
+        if (!edit || e.button) return;
+        var key = e.target.dataset.key, id = e.target.dataset.pick;
+        if (id) {
+            var keys = S.modules.filter(function (m) { return m.group === id; }).map(function (m) { return m.key; }), on = !keys.every(function (k) { return picked.has(k); });
+            keys.forEach(function (k) { pick(k, on); }); $('orField').value = id; draft = null; showField();
+        } else if (key) { painting = !picked.has(key); pick(key, painting); e.preventDefault(); }
+    });
+    plan.addEventListener('pointermove', function (e) {
+        if (painting === null) return;
+        var t = document.elementFromPoint(e.clientX, e.clientY), key = t && t.dataset && t.dataset.key;        // a touch keeps its first target
+        if (key && picked.has(key) !== painting) pick(key, painting);
+    });
+    ['pointerup', 'pointercancel'].forEach(function (n) { window.addEventListener(n, function () { painting = null; }); });
+
+    function showField() {                       // the chosen field in the inputs; `draft` = moved but not saved yet
+        var f = field($('orField').value) || S.fields[0], d = draft || f;
+        $('orRows').value = d.rows; $('orN').value = d.n; $('orFieldReset').disabled = S.edited.indexOf(f.id) < 0;
+        plan.querySelectorAll('[data-field]').forEach(function (g) {
+            var on = edit && g.dataset.field === f.id, m = on && S.modules.find(function (q) { return q.group === f.id; }), alongZ = m && Math.abs(down(m)[0]) > 0.5;
+            g.classList.toggle('cur', on);
+            var ds = on ? d.start - f.start : 0, dt = on ? d.top - f.top : 0;
+            g.setAttribute('transform', 'translate(' + (alongZ ? ds : dt) + ' ' + -(alongZ ? dt : ds) + ')');
+        });
+    }
+    function drafted() { if (!draft) draft = Object.assign({}, field($('orField').value)); return draft; }
+    S.fields.forEach(function (f) { $('orField').add(new Option(f.id + ' · ' + S.roofs.find(function (r) { return r.id === f.roof; }).name, f.id)); });
+    $('orField').onchange = function () { draft = null; showField(); };
+    $('orRows').oninput = function () { drafted().rows = Number(this.value); };
+    $('orN').oninput = function () { drafted().n = Number(this.value); };
+    document.querySelectorAll('.arrow').forEach(function (b) {
+        b.onclick = function () {
+            var d = drafted(), m = S.modules.find(function (q) { return q.group === d.id; }), alongZ = Math.abs(down(m)[0]) > 0.5, dx = b.dataset.dx / 10, dy = b.dataset.dy / 10;
+            d.start = +(d.start + (alongZ ? dx : dy)).toFixed(2); d.top = +(d.top + (alongZ ? dy : dx)).toFixed(2); showField();
+        };
+    });
+    function save(body) {
+        $('orErr').textContent = '';
+        return fetch("{{ url_for('admin_office_roof_save') }}", {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF}, body: JSON.stringify(body)}).then(function (r) {
+            return r.json().then(function (d) { if (!r.ok) throw new Error(d.error); return d; }, function () { throw new Error('Записът не мина. Презаредете страницата.'); });
+        }).then(function (d) {
+            var keys = new Set(d.modules.map(function (m) { return m.key; }));
+            S = d; draft = null; picked.forEach(function (k) { if (!keys.has(k)) picked.delete(k); });
+            if ('keys' in body) picked.clear();
+            draw(); sf.refresh();
+        }).catch(function (e) { $('orErr').textContent = e.message; });
+    }
+    $('orLock').onclick = function () { setEdit(!edit); };
+    $('orBest').onclick = function () { setBest(!best); setEdit(false); };
+    $('orClear').onclick = function () { picked.clear(); draw(); };
+    $('orAssign').onclick = function () { save({keys: Array.from(picked), string: Number($('orString').value)}); };
+    $('orConfirm').onclick = function () { save({confirm: true}); };
+    $('orWattSave').onclick = function () { save({watt: Number($('orWatt').value)}); };
+    $('orFieldSave').onclick = function () { var d = drafted(); save({field: d.id, n: d.n, rows: d.rows, start: d.start, top: d.top}); };
+    $('orFieldReset').onclick = function () { save({field: $('orField').value, reset: true}); };
+
+    draw();
+    sf = SolarForecast($('sfRoot'), {url: "{{ url_for('admin_office_roof_forecast') }}", office: true, onData: function (d) { expected = d.now; table(); }});
+    startPoll(function () { return fetch("{{ url_for('api_office_solar') }}").then(function (r) { return r.json(); }).then(function (d) { live = d; table(); }).catch(function () {}); }, 60000);
+})();
+</script>
+</body>
+</html>
