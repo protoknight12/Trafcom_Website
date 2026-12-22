@@ -33,6 +33,7 @@ from contextlib import contextmanager
 import fscut
 import hvac
 import solar
+import fusionsolar
 import solar_site
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
 from openpyxl import Workbook
@@ -3068,6 +3069,14 @@ class SolisReadingLog(db.Model):
     __table_args__ = (db.Index('ix_solis_reading_log_device_id_ts', 'device_id', 'ts'),)
 
     device = db.relationship('ModbusDevice', backref='reading_logs')
+
+
+class OfficeSolarReading(db.Model):
+    """The office's solar installation (a Huawei inverter, read from FusionSolar by start_office_solar_poller()): one fusionsolar.reading()
+    every few minutes, as JSON. Kept apart from the hall's inverters (SolisReadingLog, SolarDay), whose sums must not include it."""
+    id = db.Column(db.Integer, primary_key=True)
+    ts = db.Column(db.Integer, nullable=False, index=True)
+    data_json = db.Column(db.Text, nullable=False)
 
 
 class WeatherHour(db.Model):
@@ -25035,14 +25044,14 @@ _readings_cleanup_last = 0.0
 
 
 def _readings_cleanup(keep_days=None, now=None):
-    """Deletes rows older than `keep_days` (default READINGS_KEEP_DAYS; 0 = nothing) from the five reading-log tables, in bounded batches.
+    """Deletes rows older than `keep_days` (default READINGS_KEEP_DAYS; 0 = nothing) from the reading-log tables, in bounded batches.
     Returns the number of rows deleted. Needs an app context."""
     days = READINGS_KEEP_DAYS if keep_days is None else keep_days
     if days <= 0:
         return 0
     cutoff = int((time.time() if now is None else now) - days * 86400)
     deleted = 0
-    for model in (ShellyReadingLog, SolisReadingLog, TemperatureReading, ConvectorLog, HeatPumpReading, ServerHealthReading):
+    for model in (ShellyReadingLog, SolisReadingLog, TemperatureReading, ConvectorLog, HeatPumpReading, ServerHealthReading, OfficeSolarReading):
         for _ in range(READINGS_CLEANUP_MAX_BATCHES):
             ids = [i for (i,) in db.session.query(model.id).filter(model.ts < cutoff).order_by(model.id).limit(READINGS_CLEANUP_BATCH)]
             if not ids:
@@ -25438,6 +25447,50 @@ def start_solis_history_poller(interval=SOLIS_POLLER_INTERVAL):
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name='solis-history-poller').start()
+
+
+# ----- СОЛАРНАТА ИНСТАЛАЦИЯ НА ОФИСА (Huawei FusionSolar, fusionsolar.py) -----
+
+OFFICE_SOLAR_INTERVAL = 300      # seconds; every reading is 3 calls to Huawei's cloud
+OFFICE_SOLAR_PAUSE = 1800        # after a failed one (their call limit is not known, so back off)
+_office_solar_started = False
+
+
+def _office_solar_tick(client):
+    db.session.add(OfficeSolarReading(ts=int(time.time()), data_json=json.dumps(client.read())))
+    db.session.commit()
+
+
+def start_office_solar_poller():
+    """Stores a reading every OFFICE_SOLAR_INTERVAL; does nothing without FUSIONSOLAR_USER / FUSIONSOLAR_PASSWORD. Not part of /health:
+    a cloud that does not answer is not a fault of the site - the page shows how old its data are."""
+    global _office_solar_started
+    user, password = os.environ.get('FUSIONSOLAR_USER'), os.environ.get('FUSIONSOLAR_PASSWORD')
+    if _office_solar_started or not user or not password:
+        return
+    _office_solar_started = True
+    client = fusionsolar.Client(user, password)
+
+    def _loop():
+        while True:
+            time.sleep(OFFICE_SOLAR_INTERVAL if _poller_run_tick('office_solar', lambda: _office_solar_tick(client)) else OFFICE_SOLAR_PAUSE)
+
+    threading.Thread(target=_loop, daemon=True, name='office-solar-poller').start()
+
+
+@app.route('/api/office/solar')
+@role_required('admin')
+@limiter.exempt
+def api_office_solar():
+    """{now: the last reading or null, age: its age in seconds, curve: [[minute of today, kW]]} for the office page."""
+    last = OfficeSolarReading.query.order_by(OfficeSolarReading.ts.desc()).first()
+    if not last:
+        return jsonify({'now': None, 'age': None, 'curve': []})
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    curve = [[t.hour * 60 + t.minute, json.loads(r.data_json)['power'] or 0] for r in
+             OfficeSolarReading.query.filter(OfficeSolarReading.ts >= int(midnight.timestamp())).order_by(OfficeSolarReading.ts)
+             for t in (datetime.fromtimestamp(r.ts),)]
+    return jsonify({'now': json.loads(last.data_json), 'age': int(time.time()) - last.ts, 'curve': curve})
 
 
 # ----- HELIOTHERM ТЕРМОПОМПА (RS-232 -> Ethernet) -----
@@ -34764,5 +34817,6 @@ if __name__ == '__main__':
         start_detection_worker()
         start_heatpump_poller()
         start_thermostat_poller()
+        start_office_solar_poller()
 
     app.run(debug=debug_mode)

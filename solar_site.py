@@ -109,7 +109,7 @@ class Site:
     def page(self):
         """What the pages draw."""
         d = self.data
-        return {**{k: d[k] for k in ('name', 'address', 'az', 'centre', 'ground', 'contour', 'module', 'assumed', 'neighbours', 'mast')},
+        return {**{k: d[k] for k in ('name', 'address', 'az', 'centre', 'ground', 'contour', 'module', 'inverter', 'assumed', 'neighbours', 'mast')},
                 'roofs': [{'id': r['id'], 'name': r['name'], 'down': r['down'], 'tilt': r['tilt'], 'corners': self.corners[r['id']], 'normal': n,
                            'kind': 'rack' if r.get('rack') else 'open' if r.get('open') else 'house'}
                           for r, n in zip(d['roofs'], self.normals)],

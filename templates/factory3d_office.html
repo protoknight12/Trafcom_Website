@@ -20,6 +20,10 @@
         #f3-sunbar .sw { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 6px; border-radius: 2px; }
         #f3-solar { position: absolute; right: 12px; top: 12px; z-index: 5; width: 300px; max-width: 36%; max-height: 80%; overflow-y: auto; }
         #f3-solar .sl { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--border-color); }
+        #f3-live { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: flex-end; margin-bottom: 12px; }
+        #f3-live small { display: block; color: var(--text-muted); } #f3-live b { font-size: 1.15rem; }
+        #f3-live canvas { flex: 1 1 220px; min-width: 0; max-width: 420px; height: 54px; }
+        #f3-live .str { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 18px; color: var(--text-muted); }
         #f3-credit { position: absolute; left: 12px; bottom: 6px; z-index: 4; font-size: 0.68rem; color: var(--text-muted); }
         #f3-wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-muted); }
         @media (max-width: 760px) {                              /* a phone: the cards go under the picture */
@@ -52,6 +56,7 @@
             <button type="button" class="f3-btn" data-v="mountains">⛰ {{ _('Слънце и планини') }}</button>
         </div>
     </div>
+    {% if is_admin %}<div id="f3-live" class="f3-card">Производство на живо: зареждане...</div>{% endif %}
     <div id="f3-wrap">
         <div id="f3-wait">{{ _('Зареждане на 3D моделите...') }}</div>
         <div id="f3-sunbar" class="f3-card">
@@ -68,7 +73,7 @@
         <div id="f3-credit">{{ _('Релеф') }}: Copernicus DEM GLO-30 © DLR e.V. / Airbus DS · {{ _('Снимка') }}: <a href="https://cloudless.eox.at" style="color:inherit" target="_blank" rel="noopener">EOxCloudless</a> © EOX (Copernicus Sentinel)</div>
     </div>
     <p style="font-size:0.85rem;color:var(--text-muted)">{{ _('Предварителен модел: височините, наклоните и мощността на панелите са приблизителни.') }}
-        {% if is_admin %}<br>Приети стойности: {{ site.assumed|join('; ') }}.{% endif %}</p>
+        {% if is_admin %}<br>Инвертор: {{ site.inverter }}. Приети стойности: {{ site.assumed|join('; ') }}.{% endif %}</p>
 </main>
 <script type="module">
 import * as THREE from 'three';
@@ -223,6 +228,26 @@ $('f3-sunplay').onclick = e => {           // 20 minutes a second from sunrise (
 };
 loadSun(); setInterval(() => { if (nowMode && !document.hidden) loadSun(); }, 60000);
 
+{% if is_admin %}
+// ---- live data of the installation (FusionSolar, read by the server every 5 minutes) ----
+const num = (v, d) => v == null ? '–' : v.toLocaleString('bg-BG', { minimumFractionDigits: d, maximumFractionDigits: d });
+function showLive(d) {
+    const box = $('f3-live'), n = d.now, tile = (label, value) => { const e = document.createElement('div'), s = document.createElement('small'), b = document.createElement('b'); s.textContent = label; b.textContent = value; e.append(s, b); box.append(e); };
+    if (!n) { box.textContent = 'Производство на живо: още няма данни от FusionSolar.'; return; }
+    box.replaceChildren();
+    tile('Продаваме сега', num(n.power, 2) + ' kW'); tile('Продадено днес', num(n.day, 1) + ' kWh'); tile('Този месец', num(n.month, 0) + ' kWh'); tile('Общо', num(n.total == null ? null : n.total / 1000, 1) + ' MWh');
+    tile('Консумация на офиса', num(n.load, 2) + ' kW');
+    const c = document.createElement('canvas'); c.title = 'Мощност днес'; box.append(c);
+    const w = c.width = c.clientWidth * devicePixelRatio, h = c.height = c.clientHeight * devicePixelRatio, g = c.getContext('2d'), top = Math.max(1, ...d.curve.map(p => p[1]));
+    g.fillStyle = '#e0a526'; d.curve.forEach(([m, kw]) => { const y = kw / top * (h - 4); g.fillRect(m / 1440 * w, h - y, Math.max(2, w / 288), y); });
+    g.fillStyle = 'rgba(128,128,128,.5)'; g.fillRect(0, h - 1, w, 1);
+    const s = document.createElement('div'), line = t => { const e = document.createElement('span'); e.textContent = t; s.append(e); return e; }; s.className = 'str'; box.append(s);
+    n.strings.filter(x => x.i > 0).forEach(x => line('PV' + x.n + ': ' + num(x.u, 0) + ' V · ' + num(x.i, 1) + ' A'));
+    const old = line('Данни отпреди ' + Math.round(d.age / 60) + ' мин. (FusionSolar)'); if (d.age > 1200) old.style.color = '#e0566a';
+}
+const loadLive = () => fetch("{{ url_for('api_office_solar') }}").then(r => r.json()).then(showLive).catch(() => { });
+loadLive(); setInterval(() => { if (!document.hidden) loadLive(); }, 60000);
+{% endif %}
 function resize() { const c = renderer.domElement, w = wrap.clientWidth, h = innerWidth <= 760 ? Math.round(innerHeight * 0.58) : wrap.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); drawYear(); }
 new ResizeObserver(resize).observe(wrap); resize();
 (function loop() {
