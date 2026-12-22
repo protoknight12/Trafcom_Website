@@ -6337,7 +6337,7 @@ def _order_material_shortages(order):
     return [s for s in _open_material_reservations(lot_ids).get(order.id, []) if s['missing']]
 
 
-def _reserve_order_material(order, changes=None):
+def _reserve_order_material(order, changes=None, requests=True):
     """
     Reserves `order`'s raw material when it is placed (create_order(),
     admin_offer_create_order() - after its lines and components exist, same
@@ -6353,7 +6353,8 @@ def _reserve_order_material(order, changes=None):
     `changes` ({material_id: +/- quantity}) moves an existing reservation
     instead (a line switched material, admin_order_item_material()): rows
     are adjusted (dropped at 0, created when missing) and requests are
-    raised only for the lots that grew.
+    raised only for the lots that grew. `requests=False` moves the
+    reservation only: no MaterialRequest, no warnings (admin_cut_bar()).
     """
     fresh = changes is None
     if fresh:
@@ -6369,6 +6370,8 @@ def _reserve_order_material(order, changes=None):
         else:
             db.session.delete(row)
     db.session.flush()
+    if not requests:
+        return []
     grown = {m for m, q in changes.items() if q > 0}
     warnings = []
     for s in _order_material_shortages(order):
@@ -6733,9 +6736,14 @@ def _planned_lot_warning(order, item):
     """Bulgarian warning when `item` cuts from a lot this order has a cutting plan on (OrderCutSheet) -
     its quantity changed, the plan is not adjusted by itself (admin_cut_sheet() refuses a sheet with
     more pieces than the line still needs)."""
-    planned = {m for (m,) in db.session.query(OrderCutSheet.material_id).filter_by(order_id=order.id)}
-    if not _item_lots(item) & planned:
+    lots = _item_lots(item)
+    planned = [unit_qty for material_id, unit_qty in db.session.query(OrderCutSheet.material_id, OrderCutSheet.unit_qty)
+               .filter_by(order_id=order.id) if material_id in lots]
+    if not planned:
         return None
+    if any(planned):   # unit_qty set = a reported bar (admin_cut_bar())
+        return (f'"{item.item_name}" се реже по прътове - проверете отчетените пръти '
+                f'(бутон „Прътове“ в производствената справка).')
     return (f'"{item.item_name}" се реже по разкрой по листове - проверете и редактирайте разкроя '
             f'(бутон „Разкрой по листове“ в производствената справка).')
 
@@ -6763,19 +6771,20 @@ def _drop_stale_planned_sheets(order):
     return dropped
 
 
-def _sync_order_reservation(order, needs_before):
+def _sync_order_reservation(order, needs_before, requests=True):
     """After a line edit (admin_order_edit() and its add/remove routes): moves the order's
     OrderMaterialReservation rows by what its needs changed (_order_material_needs() now minus
     `needs_before`), via _reserve_order_material(changes=...) - a MaterialRequest only for a lot whose
     need grew and is short. An order without reservation rows (a customer's order not confirmed yet, or
-    one placed before reservations existed) keeps none. Returns the warnings to flash."""
+    one placed before reservations existed) keeps none. `requests=False` raises no MaterialRequest
+    (admin_cut_bar()). Returns the warnings to flash."""
     if not OrderMaterialReservation.query.filter_by(order_id=order.id).first():
         return []
     db.session.expire(order, ['items'])
     after = _order_material_needs(order)
     changes = {m: after.get(m, 0) - needs_before.get(m, 0) for m in set(after) | set(needs_before)}
     changes = {m: q for m, q in changes.items() if abs(q) > PRODUCTION_STOCK_TOLERANCE}
-    return _reserve_order_material(order, changes) if changes else []
+    return _reserve_order_material(order, changes, requests) if changes else []
 
 
 def refresh_order_status(order):
@@ -14893,9 +14902,10 @@ def _sheet_remnant_lot(source, width, height, tag=None):
     that remnant is its own lot, never merged with another of the same size.
     A linear source (прът / тръба / профил): `height` is the leftover's LENGTH in mm and its unit price is that
     length at source's €/m. The remnant keeps the source's Забележка in its name and lookup key, so a hexagon and
-    a round bar never merge (owner's decision 2026-12-22; existing remnant lots are not renamed)."""
+    a round bar never merge (owner's decision 2026-12-22; existing remnant lots are not renamed).
+    A source that is itself a remnant lot counts without its suffix: the new size, never a doubled "- остатък"."""
     linear = material_is_linear(source.type)
-    name = source.display_name
+    name = source.display_name.removesuffix(REMNANT_SUFFIX)
     if name == compose_material_name(source):
         name = compose_material_name(source, sheet_width_mm=width, sheet_length_mm=height)
     suffix = f'{REMNANT_SUFFIX} {tag}' if tag else REMNANT_SUFFIX
@@ -20087,8 +20097,14 @@ def admin_production_report():
         # The lot is locked first, so two entries on it cannot both pass on the same stock.
         line_material = _line_material(row, detail) if row else None
         # A lot this order cuts by a plan (OrderCutSheet): its lines move only with whole sheets (admin_cut_sheet(),
-        # and back with admin_uncut_sheet()).
-        if row and OrderCutSheet.query.filter_by(order_id=order_item.order_id, material_id=_row_lot_id(row, detail)).first():
+        # and back with admin_uncut_sheet()) or whole bars (admin_cut_bar()).
+        plan_row = (OrderCutSheet.query.filter_by(order_id=order_item.order_id, material_id=_row_lot_id(row, detail))
+                    .first() if row else None)
+        if plan_row and plan_row.unit_qty:
+            db.session.rollback()
+            return jsonify({'status': 'error', 'message': 'Този ред се реже по прътове - отчитайте с „Нов прът“, а '
+                                                          'грешен прът върнете с „Върни пръта“.'}), 400
+        if plan_row:
             db.session.rollback()
             return jsonify({'status': 'error', 'message': 'Този ред се реже по разкрой по листове - отчитайте '
                                                           'изработеното с бутона „Изрязан“ на листа, а грешно '
@@ -20285,7 +20301,8 @@ def admin_order_remnant_undo(remnant_id):
     (refused when such a lot was used since, _remnant_lot_used(), as an order delete), the
     extra_taken goes back into the cut lot and the decision is deleted. The group / cut sheet is
     then pending again and is decided anew with the usual "Реши за остатъка" dialog. Refused for
-    a cancelled / deleted order.
+    a cancelled / deleted order and for a bar's decision (is_bar: nothing would ask for it again,
+    "Върни пръта" reverses the whole bar).
     """
     decision = db.session.get(OrderMaterialRemnant, remnant_id) or abort(404)
     order = _lock_or_404(Order, decision.order_id)
@@ -20295,6 +20312,10 @@ def admin_order_remnant_undo(remnant_id):
         flash('Поръчката е отказана или изтрита.', 'danger')
         return back_to
     decision = _lock_or_404(OrderMaterialRemnant, remnant_id)
+    if decision.is_bar:
+        db.session.rollback()
+        flash('Остатъкът на прът се поправя с „Върни пръта“.', 'danger')
+        return back_to
     returned = _returned_units(decision)
     lots = {m: _lock_or_404(MaterialPrice, m) for m in sorted({decision.material_id} | set(returned))}
     for lot_id, count in sorted(returned.items()):
@@ -20714,6 +20735,10 @@ def admin_uncut_sheet(sheet_id):
     (a completed order reopens). Refused for a cancelled / deleted order.
     Netting, like a production correction downward: the history simply no
     longer shows what was taken back.
+    "Върни пръта" is the same route for a reported bar (unit_qty set,
+    admin_cut_bar()): the lot gets its unit_qty metres back and the row is
+    deleted - a bar has no plan to go back to; the other bars keep their
+    numbers.
     """
     def refuse(message):
         db.session.rollback()
@@ -20726,8 +20751,9 @@ def admin_uncut_sheet(sheet_id):
         return refuse('Поръчката е отказана или изтрита.')
     _lock_order_lines(order)
     sheet = _lock_or_404(OrderCutSheet, sheet_id)
+    seq, copies, bar = sheet.seq, sheet.copies, bool(sheet.unit_qty)   # locals: a bar's row is deleted below
     if sheet.status != 'cut':
-        return refuse(f'Лист {sheet.seq} не е изрязан.')
+        return refuse(f'Лист {seq} не е изрязан.')
     decision = OrderMaterialRemnant.query.filter_by(cut_sheet_id=sheet.id).first()
     returned = _returned_units(decision) if decision else Counter()
     lots = {m: _lock_or_404(MaterialPrice, m) for m in sorted({sheet.material_id} | set(returned))}
@@ -20737,7 +20763,8 @@ def admin_uncut_sheet(sheet_id):
     for it in sheet.items:
         row, detail = group.get((it.target_type, it.target_id)) or (None, None)
         if row is None:
-            return refuse(f'Ред от лист {sheet.seq} вече не е от този материал - листът не може да бъде върнат.')
+            return refuse(f'Ред от прът {seq} вече не е от този материал - прътът не може да бъде върнат.' if bar else
+                          f'Ред от лист {seq} вече не е от този материал - листът не може да бъде върнат.')
         parts.append((row, detail, it.quantity))
     targets = {}   # locked in a stable order, as admin_delete_order()
     for model in (Detail, Product):
@@ -20747,9 +20774,10 @@ def admin_uncut_sheet(sheet_id):
 
     for lot_id, count in sorted(returned.items()):
         if _remnant_lot_used(lots[lot_id], count):
-            return refuse(f'Отказано: остатъкът "{format_material_option(lots[lot_id])}" от лист {sheet.seq} вече е '
-                          f'използван или преместен - листът не може да бъде върнат.')
-        _bump_stock(lots[lot_id], -count, note='остатък от лист')
+            return refuse(f'Отказано: остатъкът "{format_material_option(lots[lot_id])}" от '
+                          f'{"прът" if bar else "лист"} {seq} вече е използван или преместен - '
+                          f'{"прътът" if bar else "листът"} не може да бъде върнат.')
+        _bump_stock(lots[lot_id], -count, note='остатък от прът' if bar else 'остатък от лист')
     undone = ''
     if decision:
         undone = f', решението за остатъка е отменено ({decision.scrap_count} брак, {len(decision.returned)} върнати парчета)'
@@ -20765,19 +20793,150 @@ def admin_uncut_sheet(sheet_id):
         if not row.quantity_produced:
             row.material_consumed, row.consumed_material_id = 0.0, None
         lines.append(f'{_row_name(row)}: -{pieces} бр.')
-    _bump_stock(lot, sheet.copies * unit, note=f'лист {sheet.seq} от разкроя')
+    _bump_stock(lot, copies * unit, note=f'прът {seq}' if bar else f'лист {seq} от разкроя')
     touched = {('material', m) for m in lots} | {('detail', t_id) for model, t_id in targets if model is Detail}
     names = _negative_client_lots(touched)
     if names:
         return refuse(f'Отказано: наличността на клиентска партида би станала отрицателна ({", ".join(names)}).')
-    sheet.status, sheet.cut_at, sheet.cut_by_id = 'planned', None, None
+    if bar:
+        db.session.delete(sheet)
+    else:
+        sheet.status, sheet.cut_at, sheet.cut_by_id = 'planned', None, None
     warnings = _sync_order_reservation(order, needs_before)
     refresh_order_status(order)
     db.session.commit()
-    what = f'лист {sheet.seq}' + (f' ({sheet.copies} листа)' if sheet.copies > 1 else '')
+    what = f'прът {seq}' if bar else f'лист {seq}' + (f' ({copies} листа)' if copies > 1 else '')
     log_action(f'Върнат {what} по поръчка {order.order_number} в "{lot.display_name}" - нова наличност '
                f'{lot.stock_quantity:g}{undone}', details='\n'.join(lines))
-    return jsonify({'status': 'success', 'message': f'Върнат {what} - листът отново е планиран.', 'warnings': warnings})
+    return jsonify({'status': 'success', 'warnings': warnings,
+                    'message': f'Върнат {what} - ' + ('записът е изтрит.' if bar else 'листът отново е планиран.')})
+
+
+@app.route('/admin/production/cut-bars', methods=['POST'])
+@role_required(['admin', 'worker'])
+@retry_on_db_busy(json_reply=True)
+def admin_cut_bar():
+    """
+    "Нов прът" on an order's bar lot (_cut_lot_kind() == 'bar', spec
+    docs/superpowers/specs/2026-12-22-bar-cutting-report-design.md): there is
+    no plan - after every bar the turner reports what really came out of it.
+    `counts` = JSON {"item:<id>" | "component:<id>": good pieces}, `bar_mm` =
+    the bar's real length (at most the lot's), `usable_mm` / `scrap_mm` = the
+    rest. In one transaction the whole bar (bar_mm / 1000 stock units, metres)
+    leaves the lot, every line gets its pieces (quantity_produced and the
+    Detail / component-less Product stock) and its share of the bar on
+    material_consumed (_cut_sheet_shares()), as admin_cut_sheet() does for a
+    sheet; the usable rest goes into a "<name> - остатък" lot in metres
+    (_sheet_remnant_lot()). The bar is an OrderCutSheet row created already
+    'cut' with unit_qty, its decision an OrderMaterialRemnant with scrap_mm -
+    nothing stays pending. The lot must cover THIS bar after what earlier open
+    orders still reserve (not the order's whole reservation: every bar takes
+    more than its pieces' length); the reservation follows without a new
+    MaterialRequest. A client's lot may not go below zero. The reverse is
+    "Върни пръта" (admin_uncut_sheet()).
+    """
+    def refuse(message):
+        db.session.rollback()
+        return jsonify({'status': 'error', 'message': message}), 400
+
+    try:
+        order_id, material_id = int(request.form.get('order_id')), int(request.form.get('material_id'))
+        counts = json.loads(request.form.get('counts') or '')
+        bar_mm, usable_mm, scrap_mm = (float(request.form.get(k) or 0) for k in ('bar_mm', 'usable_mm', 'scrap_mm'))
+    except (TypeError, ValueError):
+        return refuse('Невалидни данни.')
+    if not isinstance(counts, dict) or not all(math.isfinite(v) for v in (bar_mm, usable_mm, scrap_mm)) or not all(
+            (type(n) is int or (isinstance(n, float) and n.is_integer())) and n >= 0 for n in counts.values()):
+        return refuse('Невалидни данни.')
+    counts = {key: int(n) for key, n in counts.items() if n}
+    if not counts:
+        return refuse('Прътът е празен.')
+    if bar_mm <= 0 or usable_mm < 0 or scrap_mm < 0:
+        return refuse('Невалидна дължина на пръта.')
+    if 0 < usable_mm < 10:
+        return refuse('Остатък под 10 мм е брак.')
+
+    if usable_mm:
+        _lock_numbering('erp')  # the remnant may become a new lot (ERP №) - before any row lock, see create_delivery_note()
+    order = _lock_or_404(Order, order_id)
+    set_stock_document('order', order)
+    if order.deleted_at or order.status == 'cancelled':
+        return refuse('Поръчката е отказана или изтрита.')
+    _lock_order_lines(order)
+    lot = _lock_or_404(MaterialPrice, material_id)
+    if _cut_lot_kind(lot) != 'bar':
+        return refuse('Отчитане по прътове има само за прът, тръба или профил с въведена дължина.')
+    if bar_mm > lot.sheet_length_mm + 1e-6:
+        return refuse(f'Прътът не може да е по-дълъг от пръта на партидата ({num3(lot.sheet_length_mm)} мм).')
+    for item in order.items:
+        refusal = _decided_lot_refusal(order, item)
+        if refusal:
+            return refuse(refusal)
+    group = {'%s:%s' % _row_key(r): (r, d, n) for r, d, n in _cut_group_rows(order, lot.id)}
+    if not group:
+        return refuse('Поръчката няма редове от този материал.')
+    last_seq = (db.session.query(db.func.max(OrderCutSheet.seq))
+                .filter_by(order_id=order.id, material_id=lot.id).scalar())
+    if last_seq is None and any((r.material_consumed or 0) > PRODUCTION_STOCK_TOLERANCE for r, _, _ in group.values()):
+        return refuse('По тези редове вече е изразходван материал без отчет по прътове - довършете ги така.')
+    parts, used_mm = [], usable_mm + scrap_mm
+    for key, qty in counts.items():
+        row, detail, needed = group.get(key) or (None, None, 0)
+        if row is None:
+            return refuse('Ред от пръта вече не е от този материал.')
+        if row.quantity_produced + qty > needed:
+            return refuse(f'"{_row_name(row)}": остават {max(0, needed - row.quantity_produced)} бр.')
+        used_mm += (_detail_material_unit_qty(detail, lot) * 1000 if detail else 0) * qty
+        parts.append((row, detail, qty))
+    if used_mm > bar_mm + 1e-6:
+        return refuse(f'Бройките, остатъкът и бракът надхвърлят пръта ({num3(bar_mm)} мм).')
+    unit = bar_mm / 1000.0
+    entries = _open_material_reservations([lot.id]).get(order.id, [])
+    mine = next((e for e in entries if e['material'].id == lot.id), None)
+    free = mine['available'] if mine else (lot.stock_quantity or 0)
+    if free < unit - PRODUCTION_STOCK_TOLERANCE:
+        return refuse(f'Отказано: материалът "{format_material_option(lot)}" не стига за прът от {num3(bar_mm)} мм - '
+                      f'свободни {num3(free)} м. Изчакайте доставката.')
+
+    needs_before = _order_material_needs(order)
+    seq = (last_seq or 0) + 1
+    sheet = OrderCutSheet(order_id=order.id, material_id=lot.id, seq=seq, copies=1, unit_qty=unit, status='cut',
+                          cut_at=datetime.utcnow(), cut_by_id=current_user.id,
+                          items=[OrderCutSheetItem(target_type=_row_key(r)[0], target_id=r.id, quantity=qty)
+                                 for r, _, qty in parts])
+    db.session.add(sheet)
+    lines = []
+    for (row, detail, qty), share in zip(parts, _cut_sheet_shares(parts, lot)):
+        row.quantity_produced += qty
+        target = _cut_target(row, detail)
+        if target:
+            _bump_stock(target, qty)
+        row.material_consumed = (row.material_consumed or 0) + share * unit
+        row.consumed_material_id = lot.id
+        lines.append(f'{_row_name(row)}: +{qty} бр.')
+    db.session.flush()
+    _bump_stock(lot, -unit, note=f'прът {seq}')
+    created = []
+    if usable_mm:
+        remnant = _sheet_remnant_lot(lot, lot.sheet_width_mm, usable_mm)
+        if not remnant:
+            return refuse(f'Остатъкът {num3(usable_mm)} мм не можа да бъде записан.')
+        _bump_stock(remnant, usable_mm / 1000.0, note='остатък от прът')
+        created = [{'length': usable_mm, 'material_id': remnant.id}]
+    db.session.add(OrderMaterialRemnant(order_id=order.id, material_id=lot.id, cut_sheet_id=sheet.id, sheets=1,
+                                        scrap_count=0 if created else 1, extra_taken=0.0, scrap_mm=scrap_mm,
+                                        returned_json=json.dumps(created), decided_by_id=current_user.id))
+    touched = {('material', lot.id)} | {('material', s['material_id']) for s in created}
+    names = _negative_client_lots(touched, details=False)
+    if names:
+        return refuse(f'Отказано: наличността на клиентска партида би станала отрицателна ({", ".join(names)}).')
+    refresh_order_status(order)
+    _sync_order_reservation(order, needs_before, requests=False)
+    db.session.commit()
+    log_action(f'Отчетен прът {seq} по поръчка {order.order_number} от "{lot.display_name}" ({num3(bar_mm)} мм, '
+               f'годни {num3(usable_mm)} мм, брак {num3(scrap_mm)} мм) - нова наличност {lot.stock_quantity:g}',
+               details='\n'.join(lines))
+    return jsonify({'status': 'success', 'message': f'Отчетен прът {seq}.'})
 
 
 @app.route('/admin/orders/<int:order_id>/confirm-material', methods=['POST'])

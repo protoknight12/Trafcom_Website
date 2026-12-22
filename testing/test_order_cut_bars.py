@@ -7,10 +7,10 @@ Run with:
     pytest testing/test_order_cut_bars.py -v
 """
 import atexit
-import datetime
 import json
 import os
 import tempfile
+from datetime import datetime
 
 _db_fd, _db_path = tempfile.mkstemp(suffix='.db')
 os.close(_db_fd)
@@ -192,6 +192,11 @@ def test_linear_remnant_lot(ids):
             client = _sheet_remnant_lot(db.session.get(MaterialPrice, ids['brass_c']), 14, 500)
             db.session.flush()
             assert client.owner_client_id == ids['owner'] and (client.cost_per_m2 or 0) == 0
+            # a remnant of a remnant: the new length, one suffix - composed and hand-made names alike
+            again = _sheet_remnant_lot(rem, 14, 500)
+            assert again.display_name == 'Прът Месинг ⌀14×500 Шестостен S14 - остатък'
+            assert (again.sheet_length_mm, again.source_material_id) == (500, rem.id)
+            assert _sheet_remnant_lot(client, 14, 300).display_name == 'Месинг клиент - остатък'
             db.session.rollback()
 
 
@@ -216,3 +221,182 @@ def test_order_scrap_with_length_returns(ids):
         db.session.get(Detail, ids['bolt']).width = 0                       # a turned part: only a length
         assert _order_scrap(db.session.get(Order, order_id))[brass] == pytest.approx(3.0 - 0.3 - 2.64)
         db.session.rollback()
+
+
+def test_one_bar_two_lines(c, ids):
+    order_id, (bolt_item, bush_item) = ids['orders']['ORD-B']
+    res = _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60, f'item:{bush_item}': 5}, scrap_mm=360)
+    assert res.get_json() == {'status': 'success', 'message': 'Отчетен прът 1.'}
+    assert _stock(ids['brass']) == pytest.approx(18)
+    bolt, bush = _get(OrderItem, bolt_item), _get(OrderItem, bush_item)
+    assert (bolt.quantity_produced, bush.quantity_produced) == (60, 5)
+    assert (_get(Detail, ids['bolt']).stock_quantity, _get(Detail, ids['bush']).stock_quantity) == (60, 5)
+    assert bolt.consumed_material_id == bush.consumed_material_id == ids['brass']
+    assert bolt.material_consumed == pytest.approx(3.0 * 2.34 / 2.64)
+    assert bolt.material_consumed + bush.material_consumed == pytest.approx(3.0)
+    [(sheet_id, seq, status, unit_qty, items)] = _bars(order_id)
+    assert (seq, status, unit_qty, items) == (1, 'cut', 3.0, {f'item:{bolt_item}': 60, f'item:{bush_item}': 5})
+    with flask_app.app_context():
+        rem = OrderMaterialRemnant.query.filter_by(cut_sheet_id=sheet_id).one()
+        assert (rem.sheets, rem.scrap_count, rem.extra_taken, rem.scrap_mm, rem.returned) == (1, 1, 0.0, 360, [])
+        assert rem.is_bar
+        assert db.session.get(Order, order_id).status == 'in_production'
+    _ledger_ok(ids['brass'])
+
+
+def test_remnant_becomes_a_lot_in_metres_and_merges_by_length(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374, scrap_mm=250).status_code == 200
+    [(rid, name, w, length, stock, rate, unit_price, owner, notes, source)] = _remnant_lots('Месинг')
+    assert (name, w, length, owner, notes, source) == (
+        'Прът Месинг ⌀14×1374 Шестостен S14 - остатък', 14, 1374, None, 'Шестостен S14', ids['brass'])
+    assert stock == pytest.approx(1.374) and rate == pytest.approx(12) and unit_price == pytest.approx(12 * 1.374)
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374).status_code == 200
+    assert _remnant_lots('Месинг')[0][4] == pytest.approx(2.748)
+    r_order, (pin_item,) = ids['orders']['ORD-R']
+    assert _bar(c, r_order, ids['round'], {f'item:{pin_item}': 20}, usable_mm=1374).status_code == 200
+    assert len(_remnant_lots('Месинг')) == 2                      # the round bar's remnant is its own lot
+    with flask_app.app_context():
+        rem = OrderMaterialRemnant.query.filter_by(order_id=order_id).order_by(OrderMaterialRemnant.id).first()
+        assert rem.scrap_count == 0 and rem.returned == [{'length': 1374, 'material_id': rid}]
+    _ledger_ok(ids['brass'])
+    _ledger_ok(rid)
+
+
+def test_refusals_move_nothing(c, ids):
+    order_id, (bolt_item, bush_item) = ids['orders']['ORD-B']
+    k = f'item:{bolt_item}'
+    for kwargs, part in (
+        (dict(counts={k: 70}, usable_mm=1000), 'надхвърлят пръта'),              # 2730 + 1000 > 3000
+        (dict(counts={k: 411}), 'остават'),
+        (dict(counts={k: 0, f'item:{bush_item}': 0}), 'празен'),
+        (dict(counts={k: 10}, usable_mm=5), 'под 10 мм'),
+        (dict(counts={k: 10}, bar_mm=3001), 'по-дълъг'),
+        (dict(counts={k: 10}, bar_mm=0), ''),
+        (dict(counts={k: 1.5}), ''),
+        (dict(counts={'item:999999': 1}), ''),
+        (dict(counts={k: 10}, scrap_mm=-1), ''),
+    ):
+        res = _bar(c, order_id, ids['brass'], **kwargs)
+        assert res.status_code == 400 and part in res.get_json()['message'], (kwargs, res.get_json())
+    s_order, (plate_item,) = ids['orders']['ORD-S']
+    assert _bar(c, s_order, ids['sheet'], {f'item:{plate_item}': 1}).status_code == 400     # not a bar lot
+    assert _bar(c, order_id, ids['nolen'], {k: 1}).status_code == 400                        # no length
+    assert _stock(ids['brass']) == 21 and _bars(order_id) == [] and _get(OrderItem, bolt_item).quantity_produced == 0
+    with flask_app.app_context():
+        assert OrderMaterialRemnant.query.count() == 0
+        assert MaterialPrice.query.filter(MaterialPrice.display_name.like('%остатък%')).count() == 0
+
+
+def test_shorter_bar_freezes_its_real_length(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 30}, bar_mm=1374, scrap_mm=204).status_code == 200
+    assert _stock(ids['brass']) == pytest.approx(21 - 1.374) and _bars(order_id)[0][3] == pytest.approx(1.374)
+    with flask_app.app_context():
+        db.session.get(MaterialPrice, ids['brass']).sheet_length_mm = 2500
+        db.session.commit()
+    assert _undo(c, _bars(order_id)[0][0]).get_json()['status'] == 'success'
+    assert _stock(ids['brass']) == pytest.approx(21)
+
+
+def test_coverage_is_per_bar_and_raises_no_request(c, ids):
+    order_id, (bolt_item, bush_item) = ids['orders']['ORD-B']
+    early_id, (early_item,) = ids['orders']['ORD-B2']
+    with flask_app.app_context():
+        db.session.get(MaterialPrice, ids['brass']).stock_quantity = 13
+        db.session.commit()
+    c.post(f'/admin/orders/{order_id}/confirm-material')          # reserves 410 x 0.039 + 50 x 0.06 = 18.99 m
+    with flask_app.app_context():
+        assert MaterialRequest.query.count() == 1                # the shortage at reservation time, as today
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60, f'item:{bush_item}': 5}).status_code == 200
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60, f'item:{bush_item}': 5}).status_code == 200
+    assert _stock(ids['brass']) == pytest.approx(7)
+    with flask_app.app_context():
+        assert MaterialRequest.query.count() == 1                # no new request from the bar reports
+        reserved = OrderMaterialReservation.query.filter_by(order_id=order_id).one().quantity
+        assert reserved == pytest.approx(6 + 290 * 0.039 + 40 * 0.06)
+    # an EARLIER open order reserving the lot comes first: 7 m on the shelf minus its 3.9 m leaves 3.1 >= 3 ...
+    with flask_app.app_context():
+        db.session.get(Order, early_id).created_at = datetime(2020, 1, 1)
+        db.session.commit()
+    c.post(f'/admin/orders/{early_id}/confirm-material')
+    assert _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60}).status_code == 200
+    # ... and 4 m minus 3.9 m does not cover the next bar
+    res = _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60})
+    assert res.status_code == 400 and 'не стига за прът' in res.get_json()['message']
+    assert _stock(ids['brass']) == pytest.approx(4)
+
+
+def test_client_lot_may_not_go_below_zero(c, ids):
+    order_id, (item,) = ids['orders']['ORD-C']
+    assert _bar(c, order_id, ids['brass_c'], {f'item:{item}': 25}, usable_mm=400).status_code == 200
+    assert _stock(ids['brass_c']) == pytest.approx(0)
+    rem = _remnant_lots('клиент')[0]
+    assert rem[7] == ids['owner'] and (rem[5] or 0) == 0 and rem[4] == pytest.approx(0.4)
+    res = _bar(c, order_id, ids['brass_c'], {f'item:{item}': 10})
+    assert res.status_code == 400 and _stock(ids['brass_c']) == pytest.approx(0)
+
+
+def test_undo_bar_reverses_everything_and_deletes_the_row(c, ids):
+    order_id, (bolt_item, bush_item) = ids['orders']['ORD-B']
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60, f'item:{bush_item}': 5}, scrap_mm=360)
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374, scrap_mm=250)
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 60})
+    second = _bars(order_id)[1][0]
+    rem_id = _remnant_lots('Месинг')[0][0]
+    res = _undo(c, second).get_json()
+    assert res['status'] == 'success', res
+    assert [(s[1], s[2]) for s in _bars(order_id)] == [(1, 'cut'), (3, 'cut')]      # the row is gone, numbers stay
+    assert _stock(ids['brass']) == pytest.approx(21 - 6) and _stock(rem_id) == pytest.approx(0)
+    assert _get(OrderItem, bolt_item).quantity_produced == 120 and _get(Detail, ids['bolt']).stock_quantity == 120
+    assert _get(OrderItem, bolt_item).material_consumed + _get(OrderItem, bush_item).material_consumed == pytest.approx(6.0)
+    with flask_app.app_context():
+        assert OrderMaterialRemnant.query.filter_by(cut_sheet_id=second).count() == 0
+        assert OrderMaterialRemnant.query.filter_by(order_id=order_id).count() == 2
+    _ledger_ok(ids['brass'])
+    _ledger_ok(rem_id)
+    # the next bar is numbered after the last one
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 10}, usable_mm=1374)
+    assert [s[1] for s in _bars(order_id)] == [1, 3, 4]
+    # a used remnant lot refuses the undo
+    with flask_app.app_context():
+        db.session.get(MaterialPrice, rem_id).stock_quantity = 0.5
+        db.session.commit()
+    res = _undo(c, _bars(order_id)[-1][0])
+    assert res.status_code == 400 and 'използван' in res.get_json()['message']
+    assert len(_bars(order_id)) == 3
+
+
+def test_bar_decision_has_no_promeni_and_field_is_refused(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374)
+    with flask_app.app_context():
+        rem_id = OrderMaterialRemnant.query.filter_by(order_id=order_id).one().id
+    res = c.post(f'/admin/production/remnants/{rem_id}/undo', follow_redirects=True)
+    assert 'Върни пръта' in res.get_data(as_text=True)
+    with flask_app.app_context():
+        assert OrderMaterialRemnant.query.filter_by(id=rem_id).count() == 1
+    res = c.post('/admin/production', data={'target_type': 'item', 'target_id': bolt_item, 'produced_qty': '40'})
+    assert res.status_code == 400 and 'Нов прът' in res.get_json()['message']
+    assert _get(OrderItem, bolt_item).quantity_produced == 32
+
+
+def test_old_way_without_bars_is_unchanged_and_then_refuses_a_bar(c, ids):
+    order_id, (item,) = ids['orders']['ORD-OLD']
+    res = c.post('/admin/production', data={'target_type': 'item', 'target_id': item, 'produced_qty': '2'})
+    assert res.get_json()['status'] == 'success' and res.get_json()['remnant_prompt'] is None
+    assert _stock(ids['brass']) == pytest.approx(21 - 2 * 0.039)
+    res = _bar(c, order_id, ids['brass'], {f'item:{item}': 2})
+    assert res.status_code == 400 and 'без отчет по прътове' in res.get_json()['message']
+
+
+def test_order_delete_gives_bars_and_remnants_back(c, ids):
+    order_id, (bolt_item, _) = ids['orders']['ORD-B']
+    _bar(c, order_id, ids['brass'], {f'item:{bolt_item}': 32}, usable_mm=1374, scrap_mm=250)
+    rem_id = _remnant_lots('Месинг')[0][0]
+    res = c.post(f'/admin/orders/{order_id}/delete', follow_redirects=True)
+    assert res.status_code == 200
+    assert _stock(ids['brass']) == pytest.approx(21) and _stock(rem_id) == pytest.approx(0)
+    assert _get(Detail, ids['bolt']).stock_quantity == 0 and _get(Order, order_id).deleted_at is not None
+    _ledger_ok(ids['brass'])
+    _ledger_ok(rem_id)
