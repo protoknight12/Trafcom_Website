@@ -4,7 +4,7 @@ solar.py; shade from the trees, the ridge and the rows in front. ~1 minute.
 
     python sites/build_plans.py        after every change of sites/velev/site.json or the skylines
 
-plans.json = {module type: [field, ...]}, field = {building, roof, mount: flush | south | adjust, tilt: [degrees] or [summer, winter], pitch (metres between
+plans.json = {module size: [field, ...]}, field = {building, roof, mount: flush | south | adjust, tilt: [degrees] or [summer, winter], pitch (metres between
 the rows), size: [up the slope, along the row], down: compass direction, at: [[x, y, z] of the centre], trees / cut: [kWh a year per kWp of each module, with
 the trees / without those of the river bank and the yard], months: {trees / cut: 12 shares of the year},
 day: [month][kind of day, from clear to overcast, all equally frequent][clock hour] Wh per kWp, average module, with the trees}."""

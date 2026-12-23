@@ -41,8 +41,13 @@ async function send(save) {
     if (no === turnNo) { draw(d); $('vc-state').textContent = save ? 'Записано.' : 'Промените не са записани.'; }
 }
 const go = (save, then) => send(save).then(() => then && then()).catch(e => { console.error(e); $('vc-state').textContent = 'Неуспешно. Опитайте пак.'; });
-form.onchange = e => { if (e.target.name === 'show' || e.target.id === 'vc-viewers') $('vc-state').textContent = 'Промените не са записани.'; else go(false); };
-$('vc-result').onchange = e => {           // quantity or cost of a row; an empty field = the calculated value
+form.onchange = e => {
+    const row = { panel: 'panel', inverter: 'inverter', battery_model: 'battery' }[e.target.name];
+    if (row && EDIT.rows[row]) EDIT.rows[row] = {};      // another model: its own price and count
+    if (e.target.name === 'show' || e.target.id === 'vc-viewers') $('vc-state').textContent = 'Промените не са записани.'; else go(false); };
+$('vc-result').onchange = e => {
+    if (e.target.id === 'vc-list') { const o = e.target.selectedOptions[0]; if (o.value) { EDIT.extra.push({ name: o.dataset.name, unit: 'бр', q: 1, cost: o.value }); go(false); } return; }
+              // quantity or cost of a row; an empty field = the calculated value
     const { key, field, extra } = e.target.dataset; if (!field) return;
     if (extra !== undefined) EDIT.extra[extra][field] = e.target.value;
     else { const r = EDIT.rows[key] = { ...EDIT.rows[key] }; if (e.target.value === '') delete r[field]; else r[field] = e.target.value; }

@@ -10,7 +10,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 've
 
 import solar_plan
 import solar_site
-from app import Offer, User, _horizon, _velev_plans, app, db
+from app import EditableText, Offer, User, _horizon, _velev_catalog, _velev_plans, app, db
 
 FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sites', 'velev')
 SITE = solar_site.Site(os.path.join(FOLDER, 'site.json'))
@@ -20,8 +20,8 @@ def test_every_module_lies_whole_on_its_roof_away_from_the_light_sheets():
     with open(os.path.join(FOLDER, 'plans.json')) as f:
         plans = json.load(f)
     roofs = {r['id']: r for r in SITE.data['roofs']}
-    assert set(plans) == {'600', '720'}
-    for f in plans['600'] + plans['720']:
+    assert set(plans) == set(SITE.data['panels']) and all(m['size'] in plans for m in solar_plan.CATALOG.values() if m['kind'] == 'panel')
+    for f in sum(plans.values(), []):
         a, (l, w) = math.radians(f['down'] - SITE.az), f['size']
         for t in map(math.radians, f['tilt']):
             for x, y, z in f['at']:
@@ -47,37 +47,52 @@ def test_model_has_the_roofs_of_the_site_data():
         assert abs(max(a['max'][axis] for a in acc) - max(c[axis] for c in corners)) < 0.02
 
 
+WEAK = {'kind': 'battery', 'name': 'weak', 'cost': 1, 'kwh': 100, 'kw': 10, 'volt': 'LV', 'outdoor': False}
+MODELS = {**solar_plan.CATALOG, 'weak': WEAK, 'whole': {**WEAK, 'name': 'whole', 'kw': 50, 'volt': 'HV', 'outdoor': True, 'inverter': 50}}
+
+
 def plan(**inputs):
     with open(os.path.join(FOLDER, 'plans.json')) as f:
-        v = solar_plan.clean(inputs)
-        return v, solar_plan.build(SITE.data, json.load(f), v)
+        v = solar_plan.clean(inputs, MODELS)
+        return v, solar_plan.build(SITE.data, json.load(f), v, MODELS)
 
 
 def test_the_electricity_adds_up():
-    v, r = plan(battery=200, power=100, spare=0)
+    v, r = plan(batteries=2, spare=0)
     for year, size in ((r['without'], 0), (r['with'], 200)):
         lost = year['charged'] * (1 / math.sqrt(0.9) - math.sqrt(0.9))
         assert abs(year['made'] + year['bought'] - year['load'] - year['sold'] - year['lost'] - lost) < 1
         assert abs(year['load'] - 250000) < 500 and abs(year['made'] - r['layout']['kwh']) < r['layout']['kwh'] * 0.01
     assert r['with']['saved'] >= r['without']['saved']                       # the battery is used only where it helps
-    flat = plan(battery=200, price_noon=0.1, price_evening=0.1, price_night=0.1, load=0)[1]
+    flat = plan(batteries=2, price_noon=0.1, price_evening=0.1, price_night=0.1, load=0)[1]
     assert flat['with']['cycles'] == 0                                      # nothing to gain with one price and no consumption
     sun_only = plan(charge_grid='no', load=2000)[1]['with']
     assert sun_only['charged'] < r['with']['charged']
-    assert plan(export=0, battery=0)[1]['without']['sold'] == 0
+    assert plan(export=0, batteries=0)[1]['without']['sold'] == 0
 
 
 def test_an_outage():
-    use = dict(battery=200, power=200, load=250, base=15)
+    use = dict(batteries=2, load=250, base=15)
     half, full = plan(**use, spare=50)[1]['with'], plan(**use, spare=100)[1]['with']
     b = half['backup']
     assert abs(b['night'] - 100 * math.sqrt(0.9) / b['load']) < 1e-9 and b['night'] < b['december'] < b['year'] < b['june']
     assert full['cycles'] == 0 and abs(full['backup']['night'] - 2 * b['night']) < 1e-9 and half['cycles'] > 0
     paid = plan(**use, outages=10, outage_h=1, outage_cost=100)[1]['with']
     assert abs(paid['saved'] - half['saved'] - paid['backup']['share'] * 1000) < 0.01 and 0.9 < paid['backup']['share'] < 1.001
-    weak = plan(**{**use, 'power': 20})[1]['with']['backup']
+    weak = plan(**{**use, 'battery_model': 'weak'})[1]['with']['backup']
     assert not weak['enough'] and weak['share'] == weak['night'] == 0
-    assert plan(battery=0)[1]['with']['backup'] is None
+    assert plan(batteries=0)[1]['with']['backup'] is None
+
+
+def test_the_models_of_the_price_list():
+    def count(r):
+        return {x['key']: x['q'] for x in r['rows']}
+    whole = plan(battery_model='whole', batteries=2)[1]
+    assert count(whole)['inverter'] == 2 and count(whole)['battery'] == 2 and whole['v']['power'] == 100 and not whole['warnings']       # 154 kW needed, 100 inside the batteries
+    weak = plan(battery_model='weak')[1]
+    assert count(weak)['battery_room'] == 1 and 'battery_base' not in count(weak) and len(weak['warnings']) == 2       # LV with an HV inverter, indoors
+    assert 'battery_room' not in count(whole) and any(s['on'] and s['count'] == 2 for s in whole['sizes'])
+    assert solar_plan.clean({'panel': 'weak', 'battery_model': '720'}, MODELS)['panel'] == '720'                    # a model of another kind is not taken
 
 
 def test_the_money_adds_up():
@@ -88,9 +103,9 @@ def test_the_money_adds_up():
     assert abs(solar_plan.irr([-100, 60, 60]) - 0.1307) < 0.001 and solar_plan.irr([-100, 10]) is None
     f = plan(loan=100, interest=0, loan_years=5)[1]['finance']
     assert abs(f['pay'] * 5 - f['own']) < 0.01
-    odd = solar_plan.clean({'kwp': 'nan', 'battery': -5, 'panel': 'x', 'mount': ['a'], 'rows': 7, 'extra': [3], 'shift_from': 20, 'shift_to': 5})
-    assert odd['kwp'] == 200 and odd['battery'] == 0 and odd['panel'] == '720' and odd['shift_to'] == 21
-    plan(kwp=1, battery=0, load=0), plan(kwp=900, where='all', mount='flush', panel='600')
+    odd = solar_plan.clean({'kwp': 'nan', 'batteries': -5, 'panel': 'x', 'mount': ['a'], 'rows': 7, 'extra': [3], 'shift_from': 20, 'shift_to': 5})
+    assert odd['kwp'] == 200 and odd['batteries'] == 0 and odd['panel'] == '720' and odd['shift_to'] == 21
+    plan(kwp=1, batteries=0, load=0), plan(kwp=900, where='all', mount='flush', panel='600')
 
 
 def test_who_sees_what():
@@ -112,13 +127,17 @@ def test_who_sees_what():
     def opened(who):
         return [browser(who).get(u).status_code == 200 for u in urls]
     assert opened(None) == opened('guest') == opened('velev') == [False] * 5 and opened('boss') == [True] * 5
-    body = {'save': True, 'inputs': {'markup': 37}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'x']}
+    with app.app_context():
+        db.session.add(EditableText(key='settings.velev_catalog', content=json.dumps({'models': {'secret': {**WEAK, 'name': 'Модел Х', 'cost': 4321.5}}, 'others': [{'name': 'Артикул У', 'cost': 5}]})))
+        db.session.commit()
+    assert '4 321.50' in browser('boss').get('/factory3d?site=velev').get_data(as_text=True)
+    body = {'save': True, 'inputs': {'markup': 37, 'battery_model': 'secret'}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'x']}
     for who in (None, 'guest', 'velev'):
         browser(who).post('/admin/velev/plan', json=body)
         assert browser(who).post('/admin/velev/offer').headers['Location'].find('/admin/offers') < 0
     assert opened('velev') == [False] * 5                                    # none of them could let anybody in
     full = browser('boss').post('/admin/velev/plan', json=body).get_json()
-    assert 'Наш разход' in full['html'] and 'kwh' in full['fields'][0]
+    assert 'Наш разход' in full['html'] and 'Артикул У' in full['html'] and 'Модел Х' in full['html'] and 'kwh' in full['fields'][0]
     assert opened('velev') == [True] * 5 and opened('guest') == [False] * 5
     client = browser('velev')
     seen = client.get('/velev/plan').get_json()
@@ -126,7 +145,7 @@ def test_who_sees_what():
     paper = client.get('/velev/print').get_data(as_text=True)
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):
-        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field'))
+        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'не пасват'))
     client.post('/admin/velev/plan', json={**body, 'show': list(solar_plan.SHOW)})
     assert client.get('/velev/plan').get_json() == seen                       # and the client changed nothing
     assert 'ВЕЛЕВ' in client.get('/factory3d').get_data(as_text=True) and 'ВЕЛЕВ' not in browser('guest').get('/factory3d').get_data(as_text=True)
@@ -135,5 +154,6 @@ def test_who_sees_what():
     assert browser('boss').post('/admin/velev/offer').status_code == 302
     with app.app_context():
         offer = Offer.query.one()
-        total = solar_plan.build(SITE.data, _velev_plans(), solar_plan.clean({'markup': 37}))['finance']['capex']
+        models = _velev_catalog()[0]
+        total = solar_plan.build(SITE.data, _velev_plans(), solar_plan.clean(body['inputs'], models), models)['finance']['capex']
         assert abs(offer.total - total) < 0.05 and offer.items[0].name == 'Панели и конструкция'

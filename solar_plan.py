@@ -8,17 +8,24 @@ import math
 import numpy as np
 
 # key: (default, lowest, highest, label, unit, group); a tuple of choices in place of the limits = a select box
+# id: what can be chosen. The real models with the supplier's prices are in the database only (app.py: _velev_catalog); these are the examples without them.
+# panel: watts, size = the key in plans.json; inverter: kw, volt = its battery side, phases; battery: kwh usable, kw, volt, outdoor, inverter = kW of the inverters inside
+CATALOG = {
+    '720': {'kind': 'panel', 'name': '720 Wp', 'cost': 93.6, 'watts': 720, 'size': '2384x1303'},
+    '600': {'kind': 'panel', 'name': '600 Wp', 'cost': 78, 'watts': 600, 'size': '2382x1134'},
+    '50': {'kind': 'inverter', 'name': '50 kW', 'cost': 5550, 'kw': 50, 'volt': 'HV', 'phases': 3},
+    '100': {'kind': 'battery', 'name': 'външен шкаф 100 kWh', 'cost': 19000, 'kwh': 100, 'kw': 50, 'volt': 'HV', 'outdoor': True},
+}
 FIELDS = {
     'kwp': (200, 1, 900, 'Мощност', 'kWp', 'Централа'),
-    'panel': ('720', {'720': '720 Wp', '600': '600 Wp'}, None, 'Панел', '', 'Централа'),
+    'panel': ('720', {}, None, 'Панел', '', 'Централа'),
     'where': ('road', {'road': 'халето до пътя', 'river': 'сградата до реката', 'all': 'двете, където е най-добре'}, None, 'Сграда', '', 'Централа'),
     'mount': ('south', {'south': 'на юг, постоянен ъгъл', 'adjust': 'на юг, два ъгъла в годината', 'flush': 'легнали върху покрива'}, None, 'Монтаж', '', 'Централа'),
     'cut': ('no', {'no': 'остават', 'yes': 'отрязани'}, None, 'Дърветата', '', 'Централа'),
-    'inverter': (50, 5, 250, 'Мощност на един хибриден инвертор', 'kW', 'Централа'),
+    'inverter': ('50', {}, None, 'Хибриден инвертор', '', 'Централа'),
     'string': (16, 4, 30, 'Панели в един стринг', 'бр', 'Централа'),
-    'battery': (200, 0, 5000, 'Батерия, използваем капацитет', 'kWh', 'Батерия'),
-    'cabinet': (100, 5, 5000, 'Капацитет на един външен шкаф', 'kWh', 'Батерия'),
-    'power': (100, 1, 2000, 'Мощност на батерията', 'kW', 'Батерия'),
+    'battery_model': ('100', {}, None, 'Батерия', '', 'Батерия'),
+    'batteries': (2, 0, 100, 'Брой батерии', 'бр', 'Батерия'),
     'efficiency': (90, 50, 100, 'КПД заряд и разряд', '%', 'Батерия'),
     'charge_grid': ('yes', {'yes': 'да', 'no': 'не, само от слънцето'}, None, 'Заряд от мрежата', '', 'Батерия'),
     'spare': (50, 0, 100, 'Неприкосновен запас за спиране на тока', '% от батерията', 'Прекъсвания'),
@@ -53,19 +60,51 @@ FIELDS = {
     'inverter_life': (12, 1, 40, 'Смяна на инверторите след', 'г.', 'Инвестиция'),
     'battery_life': (15, 1, 40, 'Смяна на батерията след', 'г.', 'Инвестиция'),
 }
-WHOLE = {'string', 'days', 'shift_from', 'shift_to', 'years', 'loan_years', 'inverter_life', 'battery_life'}
+CHOSEN = {'panel': 'panel', 'inverter': 'inverter', 'battery_model': 'battery'}                       # field: kind in the catalogue
+WHOLE = {'batteries', 'string', 'days', 'shift_from', 'shift_to', 'years', 'loan_years', 'inverter_life', 'battery_life'}
 SHOW = {'yield': 'Производство и сравнение на монтажа', 'battery': 'Работа на батерията', 'equipment': 'Материали и труд (без цени)', 'prices': 'Цена на всеки ред',
         'total': 'Обща цена', 'business': 'Бизнес план'}
 MOUNTS = {'flush': 'легнали върху покрива', 'south': 'на юг, постоянен ъгъл', 'adjust': 'на юг, два ъгъла'}
-SIZES = 0, 1, 2, 3, 4, 6                       # battery cabinets compared
+SIZES = 0, 1, 2, 3, 4, 6                       # batteries compared, times 50 kWh when one is smaller
 LEVELS = 20                                    # steps of charge in the battery's day
 
 
-def clean(raw):
+def fields(catalog):
+    """FIELDS with the choices of the catalogue; the labels have our prices, so they are for the admins."""
+    def label(m):
+        return f"{m['name']} - {m['cost']:,.2f} €".replace(',', ' ').replace('.00 €', ' €') + (f" ({m['cost'] / m['watts']:.3f} €/Wp)" if m['kind'] == 'panel' else f" ({m['cost'] / m['kwh']:.0f} €/kWh)" if m['kind'] == 'battery' else '')
+    return {k: (f[0], {i: label(m) for i, m in catalog.items() if m['kind'] == CHOSEN[k]}, *f[2:]) if k in CHOSEN else f for k, f in FIELDS.items()}
+
+
+def chosen(v, catalog):
+    """Clean inputs with the chosen models in p, i, b and what follows from them: inverters (count), battery (usable kWh) and power (kW)."""
+    p, i, b = (catalog[v[k]] for k in CHOSEN)
+    inside = v['batteries'] * b.get('inverter', 0)
+    work = float(demand(v)[0][v['shift_from']]) * v['critical'] / 100 if v['batteries'] else 0
+    count = max(0 if inside else 1, math.ceil((max(v['kwp'] / 1.3, work) - inside) / i['kw'] - 1e-9))
+    count = v['rows'].get('inverter', {}).get('q', count)
+    return {**v, 'p': p, 'i': i, 'b': b, 'inverters': count, 'inside': inside, 'battery': v['batteries'] * b['kwh'], 'power': min(v['batteries'] * b['kw'], count * i['kw'] + inside)}
+
+
+def warnings(v):
+    """What does not fit together in the choice `v` = chosen()."""
+    i, b, out = v['i'], v['b'], []
+    if v['batteries'] and v['inverters'] and i['volt'] != b['volt']:
+        out.append('Инверторът и батерията не пасват: едното е високоволтово (HV), другото нисковолтово (LV).')
+    if v['inverters'] and i['phases'] == 1:
+        out.append('Инверторът е монофазен, а халето е трифазно.')
+    if v['inverters'] + (v['batteries'] if v['inside'] else 0) > 10:
+        out.append(f"Нужни са {v['inverters']:g} инвертора; обикновено паралелно работят най-много 10. Изберете по-голям.")
+    if v['batteries'] and not b['outdoor']:
+        out.append('Батерията е само за закрито: в цената е добавено помещение.')
+    return out
+
+
+def clean(raw, catalog=CATALOG):
     """The inputs with every missing, unknown or impossible value replaced: numbers inside their limits, choices from their list, rows checked."""
     raw = raw if isinstance(raw, dict) else {}
     out = {}
-    for key, (default, low, high, *_) in FIELDS.items():
+    for key, (default, low, high, *_) in fields(catalog).items():
         v = raw.get(key, default)
         if isinstance(low, dict):
             out[key] = v if isinstance(v, str) and v in low else default
@@ -94,9 +133,9 @@ def number(v):
 # ---- modules ----
 def layout(plans, v, mount=None):
     """The best mix of at most one field per slope: [(field, [module index, ...])], and its kWh a year. Frames are used only where they give more than `flush`."""
-    mount, key, kw = mount or v['mount'], 'cut' if v['cut'] == 'yes' else 'trees', int(v['panel']) / 1000
+    mount, key, kw = mount or v['mount'], 'cut' if v['cut'] == 'yes' else 'trees', v['p']['watts'] / 1000
     want = max(1, round(v['kwp'] / kw))
-    fields = [f for f in plans[v['panel']] if v['where'] in ('all', f['building']) and f['mount'] in ('flush', mount)]
+    fields = [f for f in plans[v['p']['size']] if v['where'] in ('all', f['building']) and f['mount'] in ('flush', mount)]
     roofs = dict.fromkeys(f['roof'] for f in fields)
     mixes = []
     for mix in itertools.product(*[[None] + [f for f in fields if f['roof'] == r] for r in roofs]):
@@ -222,13 +261,14 @@ def backup(made, v, size, power):
 
 # ---- what has to be bought and done: (key, group, name, unit, our cost for one; None = from the hourly rate) ----
 COSTS = [
-    ('panel', 'Панели и конструкция', 'Фотоволтаичен панел {panel} Wp, двустранен, N-type', 'бр', 0),
+    ('panel', 'Панели и конструкция', 'Фотоволтаичен панел {panel}', 'бр', 0),
     ('frame', 'Панели и конструкция', 'Конструкция за един панел, {mount}, алуминий и неръждаема стомана', 'к-т', 0),
     ('hook', 'Панели и конструкция', 'Закрепване към покрива през ламарината с EPDM уплътнение', 'бр', 2.8),
     ('clamp', 'Панели и конструкция', 'Средна или крайна скоба със заземителна пластина', 'бр', 0.9),
-    ('inverter', 'Инвертори и батерии', 'Хибриден инвертор {inverter} kW, трифазен, високоволтова батерия', 'бр', 0),
-    ('battery', 'Инвертори и батерии', 'Батериен шкаф за външен монтаж LFP, {cabinet} kWh, с BMS, климатизация и пожарогасене', 'бр', 0),
+    ('inverter', 'Инвертори и батерии', 'Хибриден инвертор {inverter}', 'бр', 0),
+    ('battery', 'Инвертори и батерии', 'Батерия {battery}', 'бр', 0),
     ('battery_base', 'Инвертори и батерии', 'Бетонова основа, ограда и защита от удар за батериен шкаф', 'бр', 450),
+    ('battery_room', 'Инвертори и батерии', 'Помещение за батериите: отопление, вентилация, пожарогасене', 'к-т', 6000),
     ('shelter', 'Инвертори и батерии', 'Навес и стойки за инверторите и таблата', 'к-т', 900),
     ('dc_board', 'Табла DC', 'DC табло към инвертор: предпазители gPV, товаров прекъсвач, арестери тип 1+2', 'бр', 520),
     ('dc_battery', 'Табла DC', 'DC табло към батерия: прекъсвач, предпазители, арестер', 'бр', 480),
@@ -278,20 +318,20 @@ FRAME = {'flush': (16, 4, 4, 0.7), 'south': (44, 4, 4, 1.2), 'adjust': (62, 4, 4
 
 def equipment(site, lay, v):
     """[{key, group, name, unit, auto, q, cost, price, sum, changed}]; `auto` = the calculated quantity, `price` = what the client pays for one."""
-    n, kwp = lay['n'], lay['n'] * lay['kw']
+    n = lay['n']
     strings = math.ceil(n / v['string'])
-    inverters = max(1, math.ceil(kwp / 1.3 / v['inverter'] - 1e-9), math.ceil(v['power'] / v['inverter'] - 1e-9) if v['battery'] else 1)
-    cabinets = math.ceil(v['battery'] / v['cabinet'] - 1e-9)
+    cabinets, outdoor = v['batteries'], v['b']['outdoor']
+    inverters = math.ceil(v['inverters']) + (cabinets if v['inside'] else 0)
     centres = np.array([f['at'][i] for f, on in lay['parts'] for i in on])
     room = float(np.median(centres[:, 0])), max(float(centres[:, 2].max()), -200)         # the inverters stand by the middle of the field, on the side of the yard
     run = float(np.mean(abs(centres[:, 0] - room[0]) + abs(centres[:, 2] - room[1]))) + 10
     station = (abs(room[0] - site['substation'][0]) + abs(room[1] - site['substation'][1])) * 1.1 + 10
-    lines = math.ceil(inverters * v['inverter'] * 1000 / (math.sqrt(3) * 400) / 300)       # 300 A for one NAYY 4x240 in the ground
+    lines = math.ceil((v['inverters'] * v['i']['kw'] + v['inside']) * 1000 / (math.sqrt(3) * 400) / 300)       # 300 A for one NAYY 4x240 in the ground
     long = float(np.ptp(centres[:, 0]))
     frames = [(FRAME[f['mount']], len(on)) for f, on in lay['parts']]
     sums = [sum(f[i] * k for f, k in frames) for i in range(4)]
     mounts = {f['mount'] for f, _ in lay['parts']}
-    auto = dict(panel=n, frame=n, hook=sums[1], clamp=sums[2], inverter=inverters, battery=cabinets, battery_base=cabinets, shelter=1,
+    auto = dict(panel=n, frame=n, hook=sums[1], clamp=sums[2], inverter=v['inverters'], battery=cabinets, battery_base=cabinets if outdoor else 0, battery_room=1 if cabinets and not outdoor else 0, shelter=1,
                 dc_board=inverters, dc_battery=cabinets, dc_cable=round(strings * run * 2 * 1.1 + n * 1.5, -1), mc4=strings * 3, fire_switch=1,
                 ac_board=1, ac_inverter=inverters + (1 if cabinets else 0), ac_backup=1 if cabinets else 0, ac_station=1, ac_cable=inverters * 15, ac_main=round(station * lines, -1),
                 relay=1, ems=1, meter=2, network=1, weather=1, data_cable=round(station + inverters * 10 + cabinets * 10, -1), monitor=1,
@@ -299,8 +339,8 @@ def equipment(site, lay, v):
                 work_roof=round(sums[3]), work_dc=round(strings * 4 + inverters * 6), work_ac=inverters * 16 + cabinets * 12 + 90, work_auto=40 + cabinets * 4,
                 work_lead=round((sums[3] + strings * 4) / 6), crane=2 + math.ceil(cabinets / 4), lift=math.ceil(n / 25), transport=1, travel=math.ceil(n / 14),
                 survey=1, design=1, permits=1, supervision=1, tests=1, training=1)
-    cost = {'panel': int(v['panel']) * 0.13, 'frame': sums[0] / n, 'inverter': 1800 + v['inverter'] * 75, 'battery': v['cabinet'] * 190}
-    words = {'panel': v['panel'], 'mount': ' и '.join(MOUNTS[m] for m in mounts), 'inverter': f"{v['inverter']:g}", 'cabinet': f"{v['cabinet']:g}"}
+    cost = {'panel': v['p']['cost'], 'frame': sums[0] / n, 'inverter': v['i']['cost'], 'battery': v['b']['cost']}
+    words = {'panel': v['p']['name'], 'mount': ' и '.join(MOUNTS[m] for m in mounts), 'inverter': v['i']['name'], 'battery': v['b']['name']}
     out = []
     for key, group, name, unit, one in COSTS:
         mine = v['rows'].get(key, {})
@@ -373,8 +413,9 @@ def finance(v, rows, made, without, with_):
             'npv': sum(c / (1 + v['discount'] / 100) ** k for k, c in enumerate(cash)), 'lcoe': spent / energy if energy else None, 'profit': total, 'years': years}
 
 
-def build(site, plans, v):
+def build(site, plans, v, catalog=CATALOG):
     """Everything for clean inputs `v`."""
+    v = chosen(v, catalog)
     lay = layout(plans, v)
     made = production(lay)
 
@@ -391,18 +432,19 @@ def build(site, plans, v):
     mounts = []
     for m in MOUNTS:
         other = lay if m == v['mount'] else layout(plans, v, m)
-        w, sun = {**calc, 'battery': 0}, production(other)
+        w, sun = chosen({**calc, 'batteries': 0}, catalog), production(other)
         year = flows(sun, w, 0, 0)
         mounts.append({'name': MOUNTS[m], 'on': m == v['mount'], 'n': other['n'], 'kwh': other['kwh'], 'per': other['kwh'] / other['n'] / other['kw'],
                        **{k: finance(w, equipment(site, other, w), other['kwh'], year, year)[k] for k in ('capex', 'payback', 'npv')}})
     sizes = []
-    for size in sorted({*(s * v['cabinet'] for s in SIZES), v['battery']}):
-        w = {**(v if size == v['battery'] else calc), 'battery': size, 'power': v['power'] if size == v['battery'] else max(1, size * v['power'] / v['battery'] if v['battery'] else size / 2)}
+    for count in sorted({*(s * max(1, round(50 / v['b']['kwh'])) for s in SIZES), v['batteries']}):
+        w = v if count == v['batteries'] else chosen({**calc, 'batteries': count}, catalog)
+        size = w['battery']
         year = run(size, w['power']) if size else without
-        sizes.append({'size': size, 'on': size == v['battery'], 'cycles': year['cycles'], 'own': year['own'], 'saved': year['saved'], 'backup': year['backup'],
+        sizes.append({'size': size, 'count': count, 'on': w is v, 'cycles': year['cycles'], 'own': year['own'], 'saved': year['saved'], 'backup': year['backup'],
                       **{k: finance(w, equipment(site, lay, w), lay['kwh'], without, year)[k] for k in ('capex', 'payback', 'npv')}})
     top = max(sizes, key=lambda s: s['npv'])
     top['best'] = True
     months = [sum(f['months'][lay['key']][m] * sum(f[lay['key']][i] for i in on) * lay['kw'] for f, on in lay['parts']) for m in range(12)]
-    return {'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'],
+    return {'v': v, 'warnings': warnings(v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'],
             'finance': finance(v, rows, lay['kwh'], without, with_)}

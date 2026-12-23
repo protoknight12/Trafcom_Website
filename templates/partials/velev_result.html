@@ -1,4 +1,5 @@
 {# results of solar_plan.build(): `show` = the sections of solar_plan.SHOW this reader may see, `edit` = an admin at the controls, `table` = the class of the tables #}
+{% set v = r.v %}{% if edit %}{% for text in r.warnings %}<p role="alert" style="color:#e5534b"><b>⚠ {{ text }}</b></p>{% endfor %}{% endif %}
 {%- macro n(v, d=0) -%}{{ ('{:,.%df}'|format(d)).format(v).replace(',', ' ').replace('.', ',') if v is not none else '—' }}{%- endmacro -%}
 {%- macro years(v) -%}{% if v is none %}не се изплаща{% else %}{{ n(v, 1) }} г.{% endif %}{%- endmacro -%}
 {% set f, w, total = r.finance, r['with'], r.finance.capex %}
@@ -14,7 +15,7 @@
 {% for m in r.mounts %}<tr{% if m.on %} class="on"{% endif %}><td>{{ m.name }}{{ ' (избран)' if m.on else '' }}</td><td class="num">{{ n(m.kwh / 1000) }}</td><td class="num">{{ n(m.per) }}</td>{% if 'business' in show %}<td class="num">{{ n(m.capex) }}</td><td class="num">{{ years(m.payback) }}</td>{% endif %}</tr>{% endfor %}</table></div>
 {% endif %}
 {% if 'battery' in show %}
-<h3>{{ 'Батерия ' ~ n(v.battery) ~ ' kWh' if v.battery else 'Работа без батерия' }}</h3>
+<h3>{{ 'Батерия ' ~ n(v.battery) ~ ' kWh (' ~ v.batteries ~ ' × ' ~ v.b.name ~ ')' if v.battery else 'Работа без батерия' }}</h3>
 <div class="vc-tiles"><span><small>Потребление</small><b>{{ n(w.load / 1000) }} MWh</b></span><span><small>Купено от мрежата</small><b>{{ n(w.bought / 1000) }} MWh</b></span><span><small>Продадено</small><b>{{ n(w.sold / 1000) }} MWh</b></span>
     {% if w.lost > 50 %}<span><small>Изхвърлено</small><b>{{ n(w.lost / 1000) }} MWh</b></span>{% endif %}{% if v.battery %}<span><small>Цикли на година</small><b>{{ n(w.cycles) }}</b></span>{% endif %}</div>
 {% set b = w.backup %}{% if b %}<p><b>При спиране на тока</b> {{ n(v.spare) }} % от батерията ({{ n(v.battery * v.spare / 100) }} kWh) винаги стоят заредени. {% if b.enough %}При среден работен товар {{ n(b.load) }} kW стигат за {{ n(b.night, 1) }} ч без слънце и средно за {{ n(b.december, 1) }} ч през декември и {{ n(b.june, 1) }} ч през юни, когато помагат и панелите. Покрити са {{ n(b.share * 100) }} % от времето на едно спиране от {{ n(v.outage_h, 1) }} ч.{% else %}<b>Батерията дава {{ n(v.power) }} kW, а средният работен товар е {{ n(b.load) }} kW: халето не може да работи само от нея.</b>{% endif %} Пусковите токове и върховият товар се проверяват отделно.</p>{% endif %}
@@ -24,8 +25,8 @@
 <line x1="40" x2="712" y1="{{ 10 + tops * k }}" y2="{{ 10 + tops * k }}" stroke="currentColor" stroke-opacity=".4"/><text x="34" y="{{ 14 + tops * k }}" text-anchor="end" font-size="11" fill="currentColor">0</text><text x="34" y="16" text-anchor="end" font-size="11" fill="currentColor">{{ n(tops) }}</text>
 {% for h in range(0, 24, 3) %}<text x="{{ 54 + h * 28 }}" y="184" text-anchor="middle" font-size="11" fill="currentColor">{{ h }} ч</text>{% endfor %}
 {% for q, color in ((0, '#c98500'), (1, '#3987e5'), (2, '#1a9b6c')) if q < 2 or v.battery %}<polyline fill="none" stroke="{{ color }}" stroke-width="2" points="{% for x in w.picture[q] %}{{ 54 + loop.index0 * 28 }},{{ (10 + (tops - x) * k)|round(1) }} {% endfor %}"/>{% endfor %}</svg>
-{% if 'business' in show %}<div class="vc-scroll"><table class="{{ table }}"><tr><th>Батерия, kWh</th><th class="num">Без ток и слънце, ч</th><th class="num">Цикли/г.</th><th class="num">Полза първа година, €</th><th class="num">Инвестиция, €</th><th class="num">Изплащане</th><th class="num">Нетна настояща стойност, €</th></tr>
-{% for s in r.sizes %}<tr{% if s.on %} class="on"{% endif %}><td>{{ n(s.size) }}{{ ' (избрана)' if s.on else '' }}{{ ' ★ най-изгодна' if s.best else '' }}</td><td class="num">{{ n(s.backup.night, 1) if s.backup else '—' }}</td><td class="num">{{ n(s.cycles) }}</td><td class="num">{{ n(s.saved) }}</td><td class="num">{{ n(s.capex) }}</td><td class="num">{{ years(s.payback) }}</td><td class="num">{{ n(s.npv) }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if 'business' in show %}<div class="vc-scroll"><table class="{{ table }}"><tr><th>Батерия, kWh</th><th class="num">Брой</th><th class="num">Без ток и слънце, ч</th><th class="num">Цикли/г.</th><th class="num">Полза първа година, €</th><th class="num">Инвестиция, €</th><th class="num">Изплащане</th><th class="num">Нетна настояща стойност, €</th></tr>
+{% for s in r.sizes %}<tr{% if s.on %} class="on"{% endif %}><td>{{ n(s.size) }}{{ ' (избрана)' if s.on else '' }}{{ ' ★ най-изгодна' if s.best else '' }}</td><td class="num">{{ s.count }}</td><td class="num">{{ n(s.backup.night, 1) if s.backup else '—' }}</td><td class="num">{{ n(s.cycles) }}</td><td class="num">{{ n(s.saved) }}</td><td class="num">{{ n(s.capex) }}</td><td class="num">{{ years(s.payback) }}</td><td class="num">{{ n(s.npv) }}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endif %}
 {% if 'equipment' in show or 'prices' in show %}
 {% set priced = 'prices' in show %}
@@ -41,7 +42,8 @@
 {% else %}<td class="num">{{ n(x.q, 0 if x.q == x.q|int else 2) }}</td><td>{{ x.unit }}</td>{% if edit %}<td class="num">{{ n(x.cost, 2) }}</td>{% endif %}{% endif %}
 {% if priced %}<td class="num">{{ n(x.price, 2) }}</td><td class="num">{{ n(x['sum'], 2) }}</td>{% endif %}</tr>{% if mine %}{% set at.extra = at.extra + 1 %}{% endif %}{% endfor %}
 {% endfor %}
-{% if edit %}<tr><td><input id="vc-new-name" placeholder="Нов ред" aria-label="Наименование на новия ред" style="width:70%"></td><td class="num"><input id="vc-new-q" type="number" min="0" step="any" value="1" aria-label="Количество"></td><td><input id="vc-new-unit" value="бр" aria-label="Мярка" style="width:50px"></td><td class="num"><input id="vc-new-cost" type="number" min="0" step="any" aria-label="Наш разход"></td><td colspan="2"><button type="button" class="f3-btn" id="vc-add">Добави</button></td></tr>{% endif %}
+{% if edit %}{% if others %}<tr><td colspan="6"><select id="vc-list" aria-label="Добави от ценовата листа"><option value="">Добави от ценовата листа...</option>{% for m in others %}<option value="{{ m.cost }}" data-name="{{ m.name }}">{{ m.name }} - {{ n(m.cost, 2) }} €</option>{% endfor %}</select></td></tr>{% endif %}
+<tr><td><input id="vc-new-name" placeholder="Нов ред" aria-label="Наименование на новия ред" style="width:70%"></td><td class="num"><input id="vc-new-q" type="number" min="0" step="any" value="1" aria-label="Количество"></td><td><input id="vc-new-unit" value="бр" aria-label="Мярка" style="width:50px"></td><td class="num"><input id="vc-new-cost" type="number" min="0" step="any" aria-label="Наш разход"></td><td colspan="2"><button type="button" class="f3-btn" id="vc-add">Добави</button></td></tr>{% endif %}
 </table></div>
 {% if edit %}<p>* приета цена, не е от оферта на доставчик. Нашият разход и надценката се виждат само от администратор. Общо наш разход: {{ n(r.rows|sum(attribute='own')) }} €.</p>{% endif %}
 {% endif %}

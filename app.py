@@ -10306,7 +10306,7 @@ def factory3d():
         extra = {}
         if current_user.is_admin:
             saved = _velev_saved()
-            extra = dict(saved=saved, plan=saved['inputs'], plan_fields=solar_plan.FIELDS, plan_groups=list(dict.fromkeys(f[5] for f in solar_plan.FIELDS.values())),
+            extra = dict(saved=saved, plan=saved['inputs'], plan_fields=solar_plan.fields(_velev_catalog()[0]), plan_groups=list(dict.fromkeys(f[5] for f in solar_plan.FIELDS.values())),
                          plan_show=solar_plan.SHOW, users=User.query.filter(User.role != 'admin').order_by(User.username).all())
         return render_template('factory3d_office.html', site=_velev(), place=place, is_admin=current_user.is_admin, active_page='factory3d', **extra)
     return _hall_page('3d')
@@ -10337,12 +10337,21 @@ VELEV_DIR = os.path.join(app.root_path, 'sites', 'velev')
 _VELEV_KEY = 'settings.velev_plan'             # EditableText: {inputs of solar_plan, viewers: [user id], show: [keys of solar_plan.SHOW]}
 
 
+_VELEV_CATALOG_KEY = 'settings.velev_catalog'  # EditableText: {models: {id: like solar_plan.CATALOG}, others: [{name, cost}]} with the suppliers' prices, never in git
+
+
+def _velev_catalog():
+    """(models to choose from, other articles of the price lists). Purchase prices: for admins only."""
+    own = json.loads(get_text(_VELEV_CATALOG_KEY, '{}'))
+    return {**own.get('models', {}), **solar_plan.CATALOG}, own.get('others', [])
+
+
 def _velev_saved():
     try:
         saved = json.loads(get_text(_VELEV_KEY, '{}'))
     except ValueError:
         saved = {}
-    return {'inputs': solar_plan.clean(saved.get('inputs')), 'viewers': [u for u in saved.get('viewers', []) if isinstance(u, int)],
+    return {'inputs': solar_plan.clean(saved.get('inputs'), _velev_catalog()[0]), 'viewers': [u for u in saved.get('viewers', []) if isinstance(u, int)],
             'show': [k for k in solar_plan.SHOW if k in saved.get('show', [])]}
 
 
@@ -10357,11 +10366,15 @@ def velev_show():
     return set(saved['show']) if current_user.id in saved['viewers'] else None
 
 
+def _velev_built(v):
+    return _velev_build(json.dumps(v, sort_keys=True), json.dumps(_velev_catalog()[0]))
+
+
 @lru_cache(maxsize=16)
-def _velev_built(inputs):
+def _velev_build(inputs, catalog):
     with open(os.path.join(VELEV_DIR, 'site.json'), encoding='utf-8') as f:
         site = json.load(f)
-    return solar_plan.build(site, _velev_plans(), json.loads(inputs))
+    return solar_plan.build(site, _velev_plans(), json.loads(inputs), json.loads(catalog))
 
 
 @lru_cache(maxsize=1)
@@ -10372,16 +10385,16 @@ def _velev_plans():
 
 def _velev_result(v, show, edit=False, table='vc-table'):
     """(the plan for clean inputs `v`, its HTML with only the sections `show`)."""
-    r = _velev_built(json.dumps(v, sort_keys=True))
+    r = _velev_built(v)
     groups = {}
     for row in r['rows']:
         groups.setdefault(row['group'], []).append(row)
-    return r, render_template('partials/velev_result.html', r=r, v=v, show=show, edit=edit, table=table, groups=groups.items(),
+    return r, render_template('partials/velev_result.html', r=r, show=show, edit=edit, table=table, groups=groups.items(), others=_velev_catalog()[1] if edit else [],
                               roofs={x['id']: x['name'] for x in _velev()['roofs']})
 
 
-def _velev_title(r, v):
-    return f"Фотоволтаична централа {r['layout']['n'] * r['layout']['kw']:.1f} kWp".replace('.', ',') + (f" с батерия {v['battery']:g} kWh" if v['battery'] else '')
+def _velev_title(r):
+    return f"Фотоволтаична централа {r['layout']['n'] * r['layout']['kw']:.1f} kWp".replace('.', ',') + (f" с батерия {r['v']['battery']:.0f} kWh" if r['v']['battery'] else '')
 
 
 def _velev_answer(v, show, edit=False):
@@ -10390,7 +10403,7 @@ def _velev_answer(v, show, edit=False):
     lay = r['layout']
     fields = [{**{k: f[k] for k in ('roof', 'mount', 'tilt', 'pitch', 'size', 'down')}, 'at': [f['at'][i] for i in on],
                **({'kwh': [round(f[lay['key']][i] * lay['kw'], 1) for i in on]} if edit else {})} for f, on in lay['parts']]
-    return jsonify(fields=fields, watt=lay['kw'] * 1000, title=_velev_title(r, v), html=html)
+    return jsonify(fields=fields, watt=lay['kw'] * 1000, title=_velev_title(r), html=html)
 
 
 @app.route('/velev/plan')
@@ -10409,7 +10422,7 @@ def admin_velev_plan():
     """JSON {inputs, save, viewers, show}: the plan for these inputs; with `save` they become the plan the chosen users see."""
     data = request.get_json(silent=True)
     data = data if isinstance(data, dict) else {}
-    v = solar_plan.clean(data.get('inputs'))
+    v = solar_plan.clean(data.get('inputs'), _velev_catalog()[0])
     if data.get('save'):
         wanted = [u for u in data.get('viewers') or [] if isinstance(u, int)]
         viewers = User.query.filter(User.id.in_(wanted), User.role != 'admin').all()
@@ -10434,7 +10447,7 @@ def velev_print():
     saved = _velev_saved()
     show = set(saved['show'])
     r, html = _velev_result(saved['inputs'], show, table='doc-table')
-    return render_template('velev_print.html', site=_velev(), show=show, html=Markup(html), title=_velev_title(r, saved['inputs']), active_page='factory3d')
+    return render_template('velev_print.html', site=_velev(), show=show, html=Markup(html), title=_velev_title(r), active_page='factory3d')
 
 
 @app.route('/admin/velev/offer', methods=['POST'])
@@ -10442,8 +10455,7 @@ def velev_print():
 def admin_velev_offer():
     """A new offer (Оферти) with every row of the saved plan at the client's price; it is edited, sent and printed there like any other."""
     saved = _velev_saved()
-    v = saved['inputs']
-    r = _velev_built(json.dumps(v, sort_keys=True))
+    r = _velev_built(saved['inputs'])
     items, group = [], None
     for x in r['rows']:
         if not x['q']:
@@ -10454,7 +10466,7 @@ def admin_velev_offer():
         items.append({'type': 'text', 'name': x['name'], 'quantity': x['q'], 'unit': x['unit'], 'unit_price': x['price']})
     clients = {u.client_id for u in User.query.filter(User.id.in_(saved['viewers'])) if u.client_id}
     return _save_offer(None, form={
-        'items_json': json.dumps(items), 'object_title': f"{_velev_title(r, v)}, {_velev()['name']}", 'client_id': str(clients.pop()) if len(clients) == 1 else '',
+        'items_json': json.dumps(items), 'object_title': f"{_velev_title(r)}, {_velev()['name']}", 'client_id': str(clients.pop()) if len(clients) == 1 else '',
         'valid_until': (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d'),
         'footer_notes': 'Количествата са по предварителен модел и се уточняват след оглед и конструктивно становище за покрива.\n'
                         'Цената не включва усилване на покрива и увеличаване на мощността на трафопоста, ако се наложат.'})
