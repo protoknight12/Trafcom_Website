@@ -7,6 +7,8 @@ import math
 
 import numpy as np
 
+import solar_parts
+
 # key: (default, lowest, highest, label, unit, group); a tuple of choices in place of the limits = a select box
 # id: what can be chosen. The real models with the supplier's prices are in the database only (app.py: _velev_catalog); these are the examples without them.
 # panel: watts, size = the key in plans.json; inverter: kw, volt = its battery side, phases; battery: kwh usable, kw, volt, outdoor, inverter = kW of the inverters inside
@@ -44,6 +46,12 @@ FIELDS = {
     'grid_fee': (0.07, 0, 1, 'Мрежа, такси и търговец при покупка', '€/kWh', 'Ток'),
     'sell_fee': (0.01, 0, 1, 'Удръжка на търговеца при продажба', '€/kWh', 'Ток'),
     'export': (200, 0, 5000, 'Разрешена мощност към мрежата', 'kW', 'Ток'),
+    'steel': (1.1, 0, 50, 'Поцинкована ламарина', '€/kg', 'Конструкция'),
+    'waste': (12, 0, 100, 'Отпадък от разкроя', '%', 'Конструкция'),
+    'laser': (150, 0, 1000, 'Лазер', '€/ч', 'Конструкция'),
+    'brake': (60, 0, 1000, 'Абкант', '€/ч', 'Конструкция'),
+    'snow': (1.5, 0, 10, 'Сняг върху земята', 'kN/m²', 'Конструкция'),
+    'wind': (0.8, 0, 5, 'Върхов натиск на вятъра', 'kN/m²', 'Конструкция'),
     'markup': (15, 0, 200, 'Надценка върху нашите разходи', '%', 'Инвестиция'),
     'rate': (18, 0, 500, 'Наш разход за човекочас', '€/ч', 'Инвестиция'),
     'reserve': (5, 0, 50, 'Непредвидени', '%', 'Инвестиция'),
@@ -62,7 +70,7 @@ FIELDS = {
 }
 CHOSEN = {'panel': 'panel', 'inverter': 'inverter', 'battery_model': 'battery'}                       # field: kind in the catalogue
 WHOLE = {'batteries', 'string', 'days', 'shift_from', 'shift_to', 'years', 'loan_years', 'inverter_life', 'battery_life'}
-SHOW = {'yield': 'Производство и сравнение на монтажа', 'battery': 'Работа на батерията', 'equipment': 'Материали и труд (без цени)', 'prices': 'Цена на всеки ред',
+SHOW = {'yield': 'Производство и сравнение на монтажа', 'battery': 'Работа на батерията', 'equipment': 'Материали и труд (без цени)', 'parts': 'Детайли на конструкцията и чертежи на таблата', 'prices': 'Цена на всеки ред',
         'total': 'Обща цена', 'business': 'Бизнес план'}
 MOUNTS = {'flush': 'легнали върху покрива', 'south': 'на юг, постоянен ъгъл', 'adjust': 'на юг, два ъгъла'}
 SIZES = 0, 1, 2, 3, 4, 6                       # batteries compared, times 50 kWh when one is smaller
@@ -262,29 +270,29 @@ def backup(made, v, size, power):
 # ---- what has to be bought and done: (key, group, name, unit, our cost for one; None = from the hourly rate) ----
 COSTS = [
     ('panel', 'Панели и конструкция', 'Фотоволтаичен панел {panel}', 'бр', 0),
-    ('frame', 'Панели и конструкция', 'Конструкция за един панел, {mount}, алуминий и неръждаема стомана', 'к-т', 0),
-    ('hook', 'Панели и конструкция', 'Закрепване към покрива през ламарината с EPDM уплътнение', 'бр', 2.8),
-    ('clamp', 'Панели и конструкция', 'Средна или крайна скоба със заземителна пластина', 'бр', 0.9),
+    ('frame', 'Панели и конструкция', 'Конструкция за един панел, {mount}, наши детайли от поцинкована стомана', 'к-т', 0),
+    ('hook', 'Панели и конструкция', 'Самонарезен винт 6,3 с EPDM шайба към покрива', 'бр', 0.25),
+    ('clamp', 'Панели и конструкция', 'Болт M8 A2 с гайка и шайби, при скобите със заземителна шайба', 'бр', 0.45),
     ('inverter', 'Инвертори и батерии', 'Хибриден инвертор {inverter}', 'бр', 0),
     ('battery', 'Инвертори и батерии', 'Батерия {battery}', 'бр', 0),
     ('battery_base', 'Инвертори и батерии', 'Бетонова основа, ограда и защита от удар за батериен шкаф', 'бр', 450),
     ('battery_room', 'Инвертори и батерии', 'Помещение за батериите: отопление, вентилация, пожарогасене', 'к-т', 6000),
     ('shelter', 'Инвертори и батерии', 'Навес и стойки за инверторите и таблата', 'к-т', 900),
-    ('dc_board', 'Табла DC', 'DC табло към инвертор: предпазители gPV, товаров прекъсвач, арестери тип 1+2', 'бр', 520),
-    ('dc_battery', 'Табла DC', 'DC табло към батерия: прекъсвач, предпазители, арестер', 'бр', 480),
+    ('dc_board', 'Табла DC', 'DC табло към инвертор: предпазители gPV, товарови прекъсвачи, арестери тип 1+2', 'бр', 0),
+    ('dc_battery', 'Табла DC', 'DC табло към батерия: прекъсвач, предпазители, арестер', 'бр', 0),
     ('dc_cable', 'Табла DC', 'Соларен кабел H1Z2Z2-K 1x6 mm², UV устойчив', 'm', 0.95),
     ('mc4', 'Табла DC', 'Конектор MC4, чифт', 'бр', 2.2),
     ('fire_switch', 'Табла DC', 'Аварийно изключване на DC страната при пожар с бутон', 'к-т', 380),
-    ('ac_board', 'Табла AC', 'Главно AC табло: шини, моторизиран автоматичен прекъсвач, арестери тип 1+2, мрежов анализатор', 'бр', 3200),
-    ('ac_inverter', 'Табла AC', 'Извод към инвертор: автоматичен прекъсвач и дефектнотокова защита', 'бр', 260),
-    ('ac_backup', 'Табла AC', 'Табло за резервирани консуматори с АВР', 'бр', 1900),
-    ('ac_station', 'Табла AC', 'Присъединяване в трафопоста: извод, прекъсвач, преустройство на табло НН', 'к-т', 1800),
+    ('ac_board', 'Табла AC', 'Главно AC табло: моторизиран прекъсвач, изводи към инверторите, арестери тип 1+2, мрежов анализатор', 'бр', 0),
+    ('ac_backup', 'Табла AC', 'Табло за резервирани консуматори с превключвател', 'бр', 0),
+    ('ac_station', 'Табла AC', 'Табло в трафопоста: извод, прекъсвач, мерене', 'к-т', 0),
+    ('ac_change', 'Табла AC', 'Преустройство на таблото НН в трафопоста', 'к-т', 900),
     ('ac_cable', 'Табла AC', 'Кабел от инвертор до главното табло, мед 5x35 mm²', 'm', 19),
     ('ac_main', 'Табла AC', 'Кабел от главното табло до трафопоста, NAYY 4x240 mm²', 'm', 15),
     ('relay', 'Автоматика', 'Защита за отделяне от мрежата: напрежение, честота, ROCOF', 'бр', 650),
     ('ems', 'Автоматика', 'Контролер EMS: батерия, ограничаване на износа, работа по борсови цени', 'бр', 1600),
     ('meter', 'Автоматика', 'Двупосочен електромер с токови трансформатори', 'бр', 240),
-    ('network', 'Автоматика', 'Комуникационно табло: рутер, комутатор, UPS', 'к-т', 480),
+    ('network', 'Автоматика', 'Табло за автоматика и комуникация: рутер, комутатор, резервно захранване', 'к-т', 0),
     ('weather', 'Автоматика', 'Датчици за слънчево греене и температура на панела', 'к-т', 320),
     ('data_cable', 'Автоматика', 'Кабел за комуникация RS485/LAN, външен', 'm', 1.1),
     ('monitor', 'Автоматика', 'Наблюдение на централата и батерията с аларми, настройка', 'к-т', 500),
@@ -313,7 +321,7 @@ COSTS = [
     ('training', 'Проект и документи', 'Екзекутиви, инструкции и обучение', 'к-т', 400),
 ]
 ROW_KEYS = {c[0] for c in COSTS}
-FRAME = {'flush': (16, 4, 4, 0.7), 'south': (44, 4, 4, 1.2), 'adjust': (62, 4, 4, 1.4)}              # EUR for one module, roof fixings, clamps, hours
+HOURS = {'flush': 0.7, 'south': 1.2, 'adjust': 1.4}              # to mount one module with its frame
 
 
 def equipment(site, lay, v):
@@ -328,18 +336,19 @@ def equipment(site, lay, v):
     station = (abs(room[0] - site['substation'][0]) + abs(room[1] - site['substation'][1])) * 1.1 + 10
     lines = math.ceil((v['inverters'] * v['i']['kw'] + v['inside']) * 1000 / (math.sqrt(3) * 400) / 300)       # 300 A for one NAYY 4x240 in the ground
     long = float(np.ptp(centres[:, 0]))
-    frames = [(FRAME[f['mount']], len(on)) for f, on in lay['parts']]
-    sums = [sum(f[i] * k for f, k in frames) for i in range(4)]
+    frames, boards = solar_parts.frames(site, lay, v), {b['key']: b for b in solar_parts.boards(lay, v)}
+    count = {k: b['count'] for k, b in boards.items()}
+    roof = sum(HOURS[f['mount']] * len(on) for f, on in lay['parts'])
     mounts = {f['mount'] for f, _ in lay['parts']}
-    auto = dict(panel=n, frame=n, hook=sums[1], clamp=sums[2], inverter=v['inverters'], battery=cabinets, battery_base=cabinets if outdoor else 0, battery_room=1 if cabinets and not outdoor else 0, shelter=1,
-                dc_board=inverters, dc_battery=cabinets, dc_cable=round(strings * run * 2 * 1.1 + n * 1.5, -1), mc4=strings * 3, fire_switch=1,
-                ac_board=1, ac_inverter=inverters + (1 if cabinets else 0), ac_backup=1 if cabinets else 0, ac_station=1, ac_cable=inverters * 15, ac_main=round(station * lines, -1),
+    auto = dict(panel=n, frame=n, hook=frames['screws'], clamp=frames['bolts'], inverter=v['inverters'], battery=cabinets, battery_base=cabinets if outdoor else 0, battery_room=1 if cabinets and not outdoor else 0, shelter=1,
+                dc_board=count['dc_board'], dc_battery=count.get('dc_battery', 0), dc_cable=round(strings * run * 2 * 1.1 + n * 1.5, -1), mc4=strings * 3, fire_switch=1,
+                ac_board=1, ac_backup=count.get('ac_backup', 0), ac_station=1, ac_change=1, ac_cable=inverters * 15, ac_main=round(station * lines, -1),
                 relay=1, ems=1, meter=2, network=1, weather=1, data_cable=round(station + inverters * 10 + cabinets * 10, -1), monitor=1,
                 tray=round(long + 20, -1), pipe=round(strings * 5, -1), trench=round(station), earth=1, lightning=1, fire=1, walkway=round(long, -1), small=1,
-                work_roof=round(sums[3]), work_dc=round(strings * 4 + inverters * 6), work_ac=inverters * 16 + cabinets * 12 + 90, work_auto=40 + cabinets * 4,
-                work_lead=round((sums[3] + strings * 4) / 6), crane=2 + math.ceil(cabinets / 4), lift=math.ceil(n / 25), transport=1, travel=math.ceil(n / 14),
+                work_roof=round(roof), work_dc=round(strings * 4 + inverters * 6), work_ac=inverters * 16 + cabinets * 12 + 90, work_auto=40 + cabinets * 4,
+                work_lead=round((roof + strings * 4) / 6), crane=2 + math.ceil(cabinets / 4), lift=math.ceil(n / 25), transport=1, travel=math.ceil(n / 14),
                 survey=1, design=1, permits=1, supervision=1, tests=1, training=1)
-    cost = {'panel': v['p']['cost'], 'frame': sums[0] / n, 'inverter': v['i']['cost'], 'battery': v['b']['cost']}
+    cost = {'panel': v['p']['cost'], 'frame': frames['cost'] / n, **{k: b['cost'] for k, b in boards.items()}, 'inverter': v['i']['cost'], 'battery': v['b']['cost']}
     words = {'panel': v['p']['name'], 'mount': ' и '.join(MOUNTS[m] for m in mounts), 'inverter': v['i']['name'], 'battery': v['b']['name']}
     out = []
     for key, group, name, unit, one in COSTS:
@@ -446,5 +455,7 @@ def build(site, plans, v, catalog=CATALOG):
     top = max(sizes, key=lambda s: s['npv'])
     top['best'] = True
     months = [sum(f['months'][lay['key']][m] * sum(f[lay['key']][i] for i in on) * lay['kw'] for f, on in lay['parts']) for m in range(12)]
-    return {'v': v, 'warnings': warnings(v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'],
+    parts = solar_parts.frames(site, lay, v)
+    weak = [f'{name}: {value:.1f} при допустими {limit:.1f} {unit}. Конструкцията трябва да се усили.' for name, value, limit, unit in parts['checks'] if value > limit]
+    return {'v': v, 'warnings': warnings(v) + weak, 'frames': parts, 'boards': solar_parts.boards(lay, v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'],
             'finance': finance(v, rows, lay['kwh'], without, with_)}

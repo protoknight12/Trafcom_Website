@@ -1,13 +1,18 @@
 """The planned site ВЕЛЕВ (sites/velev/): its files belong together, the sums add up, and only admins and chosen users see it."""
 import json
 import math
+import io
 import os
 import struct
 import tempfile
+import zipfile
 
 os.environ['SECRET_KEY'] = 'test-secret-key-not-for-production'
 os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'velev.db').replace('\\', '/')
 
+import ezdxf
+
+import solar_parts
 import solar_plan
 import solar_site
 from app import EditableText, Offer, User, _horizon, _velev_catalog, _velev_plans, app, db
@@ -95,6 +100,32 @@ def test_the_models_of_the_price_list():
     assert solar_plan.clean({'panel': 'weak', 'battery_model': '720'}, MODELS)['panel'] == '720'                    # a model of another kind is not taken
 
 
+def test_the_parts_of_the_frames_and_the_boards():
+    for mount in solar_plan.MOUNTS:
+        v, r = plan(mount=mount)
+        f, rows = r['frames'], {x['key']: x for x in r['rows']}
+        n = r['layout']['n']
+        assert abs(rows['frame']['own'] - f['cost']) < n * 0.01 and rows['hook']['q'] == f['screws'] >= 8 * n and all(value <= limit for _, value, limit, _ in f['checks'])
+        assert sum(p['q'] for p in f['parts'] if 'скоба' in p['name']) == (4 * n if mount != 'flush' else 2 * n + sum(p['q'] for p in f['parts'] if p['name'] == 'Крайна скоба') / 2)
+        for p in f['parts']:
+            assert p['length'] < 2500 and p['width'] < 1250 and p['cost'] > p['sheet'] > 0        # fits a sheet of 1250 x 2500
+            for h in p['flat']['holes']:
+                x, y = (h['w'] / 2, h['h'] / 2) if h['kind'] == 'rect' else (h['d'] / 2,) * 2
+                assert x < h['cx'] < p['width'] - x and y < h['cy'] < p['length'] - y, (mount, p['name'])
+                assert all(abs(h['cx'] - b['line']) > x for b in p['flat']['bends']), (mount, p['name'])
+        for b in r['boards']:
+            assert rows[b['key']]['q'] == b['count'] and abs(rows[b['key']]['cost'] - b['cost']) < 0.01
+            assert len(b['spots']) == sum(x['q'] for x in b['rows'] if x['mark'])
+            for i, s in enumerate(b['spots']):
+                assert s['x'] + s['w'] <= b['w'] and s['y'] + s['h'] <= b['h']
+                assert not any(s['x'] < o['x'] + o['w'] and o['x'] < s['x'] + s['w'] and s['y'] < o['y'] + o['h'] and o['y'] < s['y'] + s['h'] for o in b['spots'][:i])
+    assert any('Огъване' in w for w in plan(snow=6)[1]['warnings'])
+    whole = {b['key'] for b in plan(battery_model='whole')[1]['boards']}
+    assert 'dc_battery' not in whole and 'ac_backup' in whole and 'ac_backup' not in {b['key'] for b in plan(batteries=0)[1]['boards']}
+    p = solar_parts.part('U', 2, (50, 50, 50), 'uu', 100, 1)
+    assert abs(p['width'] - (150 - 2 * (8 - math.pi / 2 * 2.84))) < 1e-9
+
+
 def test_the_money_adds_up():
     v, r = plan(markup=10, reserve=0, rows={'panel': {'q': 100, 'cost': 50}, 'nothing': {'q': 1}}, extra=[{'name': 'Ред', 'q': 2, 'cost': 10}])
     rows = {x['key'] or x['name']: x for x in r['rows']}
@@ -131,7 +162,7 @@ def test_who_sees_what():
         db.session.add(EditableText(key='settings.velev_catalog', content=json.dumps({'models': {'secret': {**WEAK, 'name': 'Модел Х', 'cost': 4321.5}}, 'others': [{'name': 'Артикул У', 'cost': 5}]})))
         db.session.commit()
     assert '4 321.50' in browser('boss').get('/factory3d?site=velev').get_data(as_text=True)
-    body = {'save': True, 'inputs': {'markup': 37, 'battery_model': 'secret'}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'x']}
+    body = {'save': True, 'inputs': {'markup': 37, 'battery_model': 'secret'}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'parts', 'x']}
     for who in (None, 'guest', 'velev'):
         browser(who).post('/admin/velev/plan', json=body)
         assert browser(who).post('/admin/velev/offer').headers['Location'].find('/admin/offers') < 0
@@ -145,7 +176,14 @@ def test_who_sees_what():
     paper = client.get('/velev/print').get_data(as_text=True)
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):
-        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'не пасват'))
+        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
+    assert all('Главно AC табло' in text and 'Носач под панела' in text for text in (seen['html'], paper))
+    assert client.get('/admin/velev/parts.zip').headers.get('Content-Type') != 'application/zip'
+    with zipfile.ZipFile(io.BytesIO(browser('boss').get('/admin/velev/parts.zip').data)) as z:
+        rail = next(k for k in z.namelist() if 'Носач' in k)
+        drawing = ezdxf.read(io.StringIO(z.read(rail).decode('utf-8'))).modelspace()
+        assert sum(e.dxf.layer == 'BEND_UP_90_R2' for e in drawing) == 2 and sum(e.dxf.layer == 'CUT' for e in drawing) == 7
+        assert len(z.read('spisak.csv').decode('utf-8-sig').splitlines()) == len(z.namelist())
     client.post('/admin/velev/plan', json={**body, 'show': list(solar_plan.SHOW)})
     assert client.get('/velev/plan').get_json() == seen                       # and the client changed nothing
     assert 'ВЕЛЕВ' in client.get('/factory3d').get_data(as_text=True) and 'ВЕЛЕВ' not in browser('guest').get('/factory3d').get_data(as_text=True)

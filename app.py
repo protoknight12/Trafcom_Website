@@ -35,6 +35,7 @@ import hvac
 import solar
 import fusionsolar
 import smartlogger
+import solar_parts
 import solar_plan
 import solar_site
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
@@ -10389,7 +10390,7 @@ def _velev_result(v, show, edit=False, table='vc-table'):
     groups = {}
     for row in r['rows']:
         groups.setdefault(row['group'], []).append(row)
-    return r, render_template('partials/velev_result.html', r=r, show=show, edit=edit, table=table, groups=groups.items(), others=_velev_catalog()[1] if edit else [],
+    return r, render_template('partials/velev_result.html', r=r, show=show, edit=edit, table=table, groups=groups.items(), steel=solar_parts.STEEL, others=_velev_catalog()[1] if edit else [],
                               roofs={x['id']: x['name'] for x in _velev()['roofs']})
 
 
@@ -10436,6 +10437,21 @@ def admin_velev_plan():
         db.session.commit()
         log_action('Записан планът ВЕЛЕВ', details=f"Виждат го: {', '.join(u.username for u in viewers) or '-'}\nРаздели: {', '.join(solar_plan.SHOW[k] for k in show) or '-'}")
     return _velev_answer(v, set(solar_plan.SHOW), edit=True)
+
+
+@app.route('/admin/velev/parts.zip')
+@role_required('admin')
+def admin_velev_parts():
+    """The frame parts of the saved plan: one DXF each (cut + bend lines, as from „Обшивки“) and a list with our cost."""
+    import zipfile
+    buf, rows = io.BytesIO(), ['Детайл;Име;Материал;Дебелина mm;Дължина mm;Ширина mm;Огъвки;Брой;kg/бр;Себестойност €/бр']
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for p in _velev_built(_velev_saved()['inputs'])['frames']['parts']:
+            z.writestr(f"{p['mark']} {p['name']} {p['t']}mm {p['q']}br.dxf", _flashing_dxf(p['flat']).getvalue())
+            rows.append(f"{p['mark']};{p['name']};{solar_parts.STEEL};{p['t']};{p['length']:.1f};{p['width']:.1f};{p['bends']};{p['q']};{p['kg']:.3f};{p['cost']:.2f}".replace('.', ','))
+        z.writestr('spisak.csv', '\ufeff' + '\r\n'.join(rows))
+    buf.seek(0)
+    return send_file(buf, mimetype='application/zip', as_attachment=True, download_name='velev_konstrukcia.zip')
 
 
 @app.route('/velev/print')
