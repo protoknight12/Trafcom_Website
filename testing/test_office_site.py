@@ -235,7 +235,7 @@ def test_everything_is_logged_and_shown_apart_from_the_factory():
     report = lambda part: browser.get(f'/admin/energy-report?key=office:{part}&period=custom&from=2026-12-21&to=2026-12-21').get_json()
     assert report('solar')['cards'][0]['kwh'] == 1.5 and report('strings')['series']['i1'][0][1] == 2.5
     use = report('use')
-    assert (use['cards'][0]['kwh'], use['cards'][0]['cost']) == (3.0, None) and use['series']['p_a'][0][1] == 900 and use['series']['power'][0][1] == 12000
+    assert (use['cards'][0]['kwh'], round(use['cards'][0]['cost'], 4)) == (3.0, 1.02) and use['series']['p_a'][0][1] == 900 and use['series']['power'][0][1] == 12000
     browser.post('/admin/office-power/prices', data={'day': '0,20', 'night': '0,10'})
     income = lambda: round(report('solar')['cards'][0]['cost'], 4)
     assert round(report('use')['cards'][0]['cost'], 3) == 0.6 and income() == 0.1518                # 1.5 kWh sold at the owner's 0.1012

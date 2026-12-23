@@ -25815,17 +25815,17 @@ def api_office_solar():
 # The office's own consumption page, apart from the factory's /admin/power. What the panels make is sold and the meter counts what the office
 # uses (see fusionsolar.reading()): two separate numbers everywhere, never added or subtracted.
 OFFICE_PRICE_KEY = 'settings.office_price_'      # + day / night: EUR per kWh that the office pays; + sell: EUR per kWh it is paid
-OFFICE_SELL = 0.1012        # owner 2026-12-23: 0.198 BGN = 0.1012 EUR; until another one is saved on the page
+OFFICE_SELL, OFFICE_BUY = 0.1012, 0.34       # owner 2026-12-23 (0.198 BGN = 0.1012 EUR); until others are saved on the page, an empty field = these
 
 
 def _office_tariff():
     """The cfg for _heatpump_tariff(): the office's own prices; the night hours are the ones of the heat pump page."""
-    def price(name, default=0.0):
+    def price(name, default):
         try:
-            return float(get_text(OFFICE_PRICE_KEY + name, ''))
+            return float(get_text(OFFICE_PRICE_KEY + name, '')) or default
         except ValueError:
             return default
-    return {**_heatpump_cost_cfg(), 'price_day': price('day'), 'price_night': price('night'), 'price_sell': price('sell', OFFICE_SELL)}
+    return {**_heatpump_cost_cfg(), 'price_day': price('day', OFFICE_BUY), 'price_night': price('night', OFFICE_BUY), 'price_sell': price('sell', OFFICE_SELL)}
 
 
 def _office_rows(since, until):
@@ -25877,11 +25877,9 @@ def _office_report(part, since, until):
         made = sum(e for _, e in _office_steps(rows, 'total', 'power'))
         cards.append({'label': 'Произведено и продадено', 'tip': 'По брояча на инвертора и продажната цена от тази страница.', 'cost': made * cfg['price_sell'], 'kwh': made})
     elif part == 'use':
-        steps, priced = _office_steps(rows, 'used', 'load'), cfg['price_day'] or cfg['price_night']
+        steps = _office_steps(rows, 'used', 'load')
         cards.append({'label': 'Консумация на офиса', 'tip': 'По електромера на офиса и цените за офиса от тази страница.', 'kwh': sum(e for _, e in steps),
-                      'cost': sum(e * _heatpump_tariff(ts, cfg) for ts, e in steps) if priced else None})
-        if not priced:
-            notes.append('Цената на тока за офиса не е зададена, затова се показват само kWh.')
+                      'cost': sum(e * _heatpump_tariff(ts, cfg) for ts, e in steps)})
     first = db.session.query(db.func.min(OfficeSolarReading.ts)).scalar()
     if first and first > since + 3600:
         notes.append(f'Записът през 5 минути започва на {datetime.fromtimestamp(first):%d.%m.%Y}; по-старите дни са в „История“.')

@@ -20,9 +20,7 @@
         .op-bar input { width: auto; margin: 0; padding: 5px 8px; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 4px; }
         .op-bar input.price { width: 6em; }
         .op-key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 6px 0 10px; }
-        .op-plot { position: relative; }
         .op-plot canvas { width: 100%; height: 260px; display: block; }
-        .op-tip { position: absolute; top: 4px; display: none; pointer-events: none; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 9px; font-size: .8rem; white-space: nowrap; z-index: 5; }
         .op-table { max-height: 340px; overflow: auto; }
         #opOld { color: var(--text-muted); }
         #opOld.late { color: #e0566a; }
@@ -57,7 +55,7 @@
             <button type="button" class="btn-secondary" id="opNext" aria-label="Напред">→</button>
         </div>
         <div class="op-grid" id="opSum"></div>
-        <div class="op-plot"><canvas id="opChart" role="img" aria-label="Продадено и консумация по периоди, kWh"></canvas><div class="op-tip" id="opTip"></div></div>
+        <div class="op-plot ep-plate"><canvas id="opChart" role="img" aria-label="Продадено и консумация по периоди, kWh"></canvas><div class="ep-line" id="opLine"></div><div class="ep-tip" id="opTip"></div></div>
         <p class="text-small text-muted" id="opNote"></p>
         <details><summary>Таблица</summary><div class="op-table"><table class="users-table" id="opTable" data-table-tools="off"></table></div></details>
     </section>
@@ -95,9 +93,11 @@
 <script src="{{ url_for('static', filename='js/energy_panel.js') }}"></script>
 <script>
 (function () {
-    var $ = function (id) { return document.getElementById(id); }, MADE = '#c98500', USED = '#3987e5', SELL = {{ tariff.price_sell|tojson }}, view = 'month', pts = [], slots = null;
+    var $ = function (id) { return document.getElementById(id); }, MADE = '#c98500', USED = '#3987e5', SELL = {{ tariff.price_sell|tojson }},
+        BUY = {{ (tariff.price_day if tariff.price_day == tariff.price_night else none)|tojson }}, view = 'month', all = [], zoom = null, pts = [], slots = null;
     function num(v, d) { return v == null ? '–' : v.toLocaleString('bg-BG', {minimumFractionDigits: d, maximumFractionDigits: d}); }
-    function euro(kwh) { return num(kwh == null ? null : kwh * SELL, 2) + ' €'; }
+    function euro(kwh, price) { return num(kwh == null || price == null ? null : kwh * price, 2) + ' €'; }    // BUY is null with a night tariff: the daily totals are not split
+    function at_price(p) { return p == null ? '' : ' при ' + p.toLocaleString('bg-BG', {maximumFractionDigits: 5}) + ' €/kWh'; }
     function tiles(box, rows) {
         box.replaceChildren();
         rows.forEach(function (r) {
@@ -109,7 +109,7 @@
         return fetch("{{ url_for('api_office_solar') }}").then(function (r) { return r.json(); }).then(function (d) {
             var n = d.now, raw = n && n.raw || {}, inv = raw.inverter || {};
             if (!n) { $('opOld').textContent = 'Още няма данни от FusionSolar.'; return; }
-            tiles($('opLive'), [['Продаваме сега', num(n.power, 2) + ' kW'], ['Продадено днес', num(n.day, 1) + ' kWh'], ['Приход днес', euro(n.day), 'По продажната цена'], ['Продадено този месец', num(n.month, 0) + ' kWh'],
+            tiles($('opLive'), [['Продаваме сега', num(n.power, 2) + ' kW'], ['Продадено днес', num(n.day, 1) + ' kWh'], ['Приход днес', euro(n.day, SELL),'По продажната цена'], ['Продадено този месец', num(n.month, 0) + ' kWh'],
                 ['Продадено общо', num(n.total == null ? null : n.total / 1000, 1) + ' MWh'], ['Консумация на офиса сега', num(n.load, 2) + ' kW'],
                 ['Консумация общо', num(n.used == null ? null : n.used / 1000, 1) + ' MWh', 'Броячът на електромера'],
                 ['Инвертор', num(n.temperature, 1) + ' °C'], ['КПД на инвертора', num(inv.efficiency, 1) + ' %']]);
@@ -149,19 +149,28 @@
         return view === 'day' ? p.label + ':00 - ' + p.label + ':59' : view === 'month' ? p.label + '.' + d[1] + '.' + d[0] : view === 'year' ? p.label + '.' + d[0] : p.label;
     }
     function show(d) {
-        var sum = function (k) { var v = pts.filter(function (p) { return p[k] != null; }); return v.length ? v.reduce(function (a, p) { return a + p[k]; }, 0) : null; };
-        pts = d.points || [];
-        tiles($('opSum'), [['Продадено', num(sum('made'), 1) + ' kWh'], ['Консумация на офиса', num(sum('used'), 1) + ' kWh'],
-            ['Приход при ' + SELL.toLocaleString('bg-BG', {maximumFractionDigits: 5}) + ' €/kWh', euro(sum('made')), 'Продадените kWh по днешната продажна цена, и за старите периоди']]);
+        all = d.points || []; slice();
         $('opNote').textContent = d.error || ((d.first ? 'Изтеглени са данни от ' + d.first.split('-').reverse().join('.') + '; по-старите се теглят постепенно. ' : '') +
             (view === 'day' ? 'Консумацията по часове се записва от 22.12.2026; за по-старите дни FusionSolar дава само общо за деня.' : ''));
+    }
+    function slice() {                                          // the dragged bars only (zoom = [first, one past the last]), or all of them
+        var sum = function (k) { var v = pts.filter(function (p) { return p[k] != null; }); return v.length ? v.reduce(function (a, p) { return a + p[k]; }, 0) : null; };
+        pts = zoom ? all.slice(zoom[0], zoom[1]) : all; hide();
+        tiles($('opSum'), [['Продадено', num(sum('made'), 1) + ' kWh'], ['Консумация на офиса', num(sum('used'), 1) + ' kWh'],
+            ['Приход' + at_price(SELL), euro(sum('made'), SELL), 'Продадените kWh по днешната продажна цена, и за старите периоди'],
+            ['Разход' + at_price(BUY), euro(sum('used'), BUY), BUY == null ? 'При различна дневна и нощна цена виж разхода при електромера' : 'Консумацията на офиса по днешната покупна цена, и за старите периоди']]);
         var head = document.createElement('thead'), body = document.createElement('tbody');
         var row = function (box, tag, cells) { var tr = document.createElement('tr'); cells.forEach(function (t) { var e = document.createElement(tag); e.textContent = t; tr.append(e); }); box.append(tr); };
-        row(head, 'th', ['Период', 'Продадено, kWh', 'Консумация, kWh', 'Приход']);
-        pts.forEach(function (p) { row(body, 'td', [name(p), num(p.made, 2), num(p.used, 2), euro(p.made)]); });
+        row(head, 'th', ['Период', 'Продадено, kWh', 'Консумация, kWh', 'Приход', 'Разход']);
+        pts.forEach(function (p) { row(body, 'td', [name(p), num(p.made, 2), num(p.used, 2), euro(p.made, SELL), euro(p.used, BUY)]); });
         $('opTable').replaceChildren(head, body); draw();
     }
+    var zoomer = ChartZoom.attach($('opChart'), {               // the same drag as on the other charts; its "time" is the number of the bar
+        map: function () { var o = zoom ? zoom[0] : 0; return slots && {t0: o, t1: o + pts.length, x0: slots.L, x1: slots.w}; },
+        onZoom: function (r) { zoom = r && [Math.floor(r[0] + 1e-6), Math.ceil(r[1] - 1e-6)]; slice(); }
+    });
     var seq = 0;
+    function open() { zoom = null; zoomer.set(false); return load(); }       // another period
     function load() {
         var mine = ++seq;
         document.querySelectorAll('#opViews button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.v === view); });
@@ -172,26 +181,27 @@
     function move(by) {
         var d = new Date($('opDate').value + 'T12:00');
         if (view === 'day') d.setDate(d.getDate() + by); else { d.setDate(1); d.setMonth(d.getMonth() + by * (view === 'year' ? 12 : 1)); }
-        $('opDate').value = iso(d); load();
+        $('opDate').value = iso(d); open();
     }
     $('opDate').value = iso(new Date());
-    $('opDate').onchange = function () { if (this.value) load(); };
+    $('opDate').onchange = function () { if (this.value) open(); };
     $('opPrev').onclick = function () { move(-1); };
     $('opNext').onclick = function () { move(1); };
-    document.querySelectorAll('#opViews button').forEach(function (b) { b.onclick = function () { view = b.dataset.v; load(); }; });
+    document.querySelectorAll('#opViews button').forEach(function (b) { b.onclick = function () { view = b.dataset.v; open(); }; });
     function at(e) { var i = slots ? Math.floor((e.clientX - $('opChart').getBoundingClientRect().left - slots.L) / slots.slot) : -1; return pts[i] ? i : -1; }
     $('opChart').onmousemove = function (e) {
         var i = at(e), t = $('opTip'), p = pts[i];
-        t.style.display = p ? 'block' : 'none'; if (!p) return;
-        t.replaceChildren();
-        [name(p), 'Продадено: ' + num(p.made, 2) + ' kWh, ' + euro(p.made), 'Консумация: ' + num(p.used, 2) + ' kWh'].forEach(function (s, k) { var d = document.createElement(k ? 'div' : 'b'); d.textContent = s; t.append(d); });
-        var x = slots.L + slots.slot * (i + 0.5); t.style.left = (x + 14 + t.offsetWidth > slots.w ? x - 14 - t.offsetWidth : x + 14) + 'px';
+        if (!p) return hide();
+        t.style.display = $('opLine').style.display = 'block'; t.replaceChildren();
+        [name(p), 'Продадено: ' + num(p.made, 2) + ' kWh, ' + euro(p.made, SELL), 'Консумация: ' + num(p.used, 2) + ' kWh' + (BUY == null ? '' : ', ' + euro(p.used, BUY))].forEach(function (s, k) { var d = document.createElement(k ? 'div' : 'b'); d.textContent = s; if (k) { var dot = document.createElement('span'); dot.textContent = '● '; dot.style.color = [MADE, USED][k - 1]; d.prepend(dot); } t.append(d); });
+        var x = slots.L + slots.slot * (i + 0.5); $('opLine').style.left = this.offsetLeft + x + 'px'; t.style.left = (x + 14 + t.offsetWidth > slots.w ? x - 14 - t.offsetWidth : x + 14) + 'px';
     };
-    $('opChart').onmouseleave = function () { $('opTip').style.display = 'none'; };
+    function hide() { $('opTip').style.display = $('opLine').style.display = 'none'; }
+    $('opChart').onmouseleave = hide;
     $('opChart').onclick = function (e) {                       // a month of the year opens its days, a day its hours
         var p = pts[at(e)], d = $('opDate').value; if (!p || view === 'day') return;
         $('opDate').value = view === 'month' ? d.slice(0, 8) + p.label : view === 'year' ? d.slice(0, 5) + p.label + '-01' : p.label + '-01-01';
-        view = {month: 'day', year: 'month', all: 'year'}[view]; load();
+        view = {month: 'day', year: 'month', all: 'year'}[view]; open();
     };
     new ResizeObserver(draw).observe($('opChart'));
     startPoll(live, 60000);

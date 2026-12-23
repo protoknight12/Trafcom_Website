@@ -185,7 +185,7 @@ var EnergyPanel = (function () {
             else if (S.period === 'custom') url += '&from=' + S.from + '&to=' + S.to;
             var seq = S.seq = (S.seq || 0) + 1;      // a zoom / period change while a request is out: only the newest answer is drawn
             S.busy = true;
-            fetch(url).then(function (r) { return r.json(); }).then(function (j) { if (seq === S.seq) { S.data = j; S.at = Date.now(); paint(); } })
+            fetch(url).then(function (r) { return r.json(); }).then(function (j) { if (seq === S.seq) { S.data = j; S.at = Date.now(); S.paint(); } })
                 .catch(function () {}).then(function () { if (seq === S.seq) S.busy = false; });
         }
         [['.ep-period', 'period'], ['.ep-from', 'from'], ['.ep-to', 'to']].forEach(function (f) {
@@ -193,6 +193,7 @@ var EnergyPanel = (function () {
                 S[f[1]] = this.value; S.zoom = null; zoom.set(false); q('.ep-range').style.display = S.period === 'custom' ? 'inline' : 'none'; load(true);
             });
         });
+        S.paint = paint;      // an answer asked for by an earlier mount is painted by the live one: its hover and zoom need the layout
         paint(); load(false);
     }
 
