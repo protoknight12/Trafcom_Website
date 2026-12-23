@@ -147,15 +147,11 @@ def build():
                 x = min(px) + 0.3
                 box(walls, f"{r['name']} колона {k}", x - 0.1, x + 0.1, ground(x, z) - 0.5, site.height(r['id'], x, z) - ROOF, z - 0.1, z + 0.1, trim)
         else:
-            ob = prism(walls, 'Стени ' + r['name'], [(x, y - ROOF, z) for x, y, z in top], [(x, ground(x, z) - 0.5, z) for x, y, z in top], plaster, plaster)
-            if r['id'].startswith('upper'):                                                  # the north end of the upper building is red
-                ob.data.materials.append(red)
-                for f in ob.data.polygons:
-                    if abs(f.normal.z) < 0.5 and all(-ob.data.vertices[q].co.y < 12.8 for q in f.vertices):
-                        f.material_index = 2
+            side = {'dormer': white, 'dormer_n': trim}.get(r['id'], plaster)
+            prism(walls, 'Стени ' + r['name'], [(x, y - ROOF, z) for x, y, z in top], [(x, ground(x, z) - 0.5, z) for x, y, z in top], side, side)
         a = math.radians(r['down'] - site.az)
         dx, dz = math.cos(a), math.sin(a)
-        ob = prism(roofs, 'Покрив ' + r['name'], top, [(x, y - ROOF, z) for x, y, z in top], trim, old_tile if r['id'].startswith(('upper', 'north', 'dormer')) else tile)
+        ob = prism(roofs, 'Покрив ' + r['name'], top, [(x, y - ROOF, z) for x, y, z in top], trim, old_tile if r['id'].startswith(('upper', 'north', 'dormer', 'wing')) else tile)
         layer, k = ob.data.uv_layers.new(name='UVMap'), math.cos(math.radians(r['tilt']))
         for lp in ob.data.loops:
             q = ob.data.vertices[lp.vertex_index].co
@@ -164,6 +160,10 @@ def build():
         box(roofs, f'Комин {i}', x - 0.28, x + 0.28, foot - 0.6, head, z - 0.28, z + 0.28, white if 'white' in c else brick)
         if 'white' in c:
             box(roofs, f'Комин {i} шапка', x - 0.33, x + 0.33, head + 0.12, head + 0.18, z - 0.33, z + 0.33, trim)
+    x, z, foot, head = site.chimneys[-2]                                                      # the steel pole on the chimney behind field B3
+    box(roofs, 'Тръба при комина', x - 0.35, x - 0.29, foot - 0.2, head + 3, z - 0.35, z - 0.29, steel)
+    box(roofs, 'Климатик', 26.25, 26.6, 11.45, 12.15, 18.95, 19.85, white)
+    box(roofs, 'Червена обшивка', 25.62, 25.7, 11.0, 11.5, 14.0, 15.7, red)
 
     # lattice mast with its platform and two dishes
     mast = group('Мачта')
@@ -196,13 +196,17 @@ def build():
             ('Гаражна врата', 1.0, 1.9, 4.6, -0.1, 2.4, wood), ('Прозорец пристройка', 1.0, 2.4, 4.1, 3.4, 4.7, glass),
             ('Прозорец улица 1', 2.3, 7.0, 9.0, 4.6, 6.1, glass), ('Прозорец улица 2', 2.3, 12.6, 14.6, 4.6, 6.1, glass),
             ('Врата под навеса', 19.0, 16.9, 20.0, 2.0, 5.0, trim), ('Прозорец горна 1', 19.0, 16.75, 17.85, 6.6, 7.8, glass),
-            ('Прозорец горна 2', 19.0, 18.1, 19.5, 6.6, 7.8, glass), ('Прозорец издигнат етаж 1', 22.7, 15.65, 17.35, 10.3, 10.75, glass), ('Прозорец издигнат етаж 2', 22.7, 18.2, 19.8, 10.3, 10.75, glass),
+            ('Прозорец горна 2', 19.0, 18.1, 19.5, 6.6, 7.8, glass), ('Прозорец издигнат етаж 1', 22.6, 15.9, 17.6, 10.08, 10.38, glass), ('Прозорец издигнат етаж 2', 22.6, 18.4, 20.1, 10.08, 10.38, glass),
+            ('Прозорец капандура 1', 26.2, 10.6, 11.25, 11.75, 12.1, glass), ('Прозорец капандура 2', 26.2, 11.65, 12.3, 11.75, 12.1, glass),
             ('Врата тераса', 21.0, 21.0, 23.6, 5.4, 7.5, glass), ('Прозорец крило горе', 21.0, 27.0, 27.6, 7.3, 8.3, glass),
             ('Прозорец крило долу', 21.0, 26.6, 28.6, 5.0, 6.3, glass)):
         box(front, name, x - 0.06, x + 0.05, y0, y1, z0, z1, mat)
     box(front, 'Тераса под', 19.0, 21.0, 5.15, 5.35, 20.5, 24.4, white)
+    ring = lambda y: [(28.5, y(28.5, 25.2), 25.2), (28.5, y(28.5, 30.0), 30.0), (32.5, y(32.5, 30.0), 30.0), (32.5, y(32.5, 25.2), 25.2)]
+    prism(front, 'Горна тераса', ring(lambda x, z: 8.8), ring(lambda x, z: ground(x, z) - 0.5), plaster, plaster)
     box(front, 'Балкон под', 5.0, 12.0, 3.6, 3.8, 16.6, 17.8, white)
     for name, x0, x1, y, z0, z1 in (('Тераса', 19.0, 19.06, 5.35, 20.5, 24.4), ('Тераса край', 19.0, 21.0, 5.35, 24.34, 24.4),
+                                    ('Горна тераса', 32.44, 32.5, 8.8, 25.2, 30.0), ('Горна тераса край', 28.5, 32.5, 8.8, 29.94, 30.0),
                                     ('Балкон', 5.0, 12.0, 3.8, 17.74, 17.8), ('Балкон край', 5.0, 5.06, 3.8, 16.6, 17.8)):
         for k in (0.45, 0.95):
             box(front, f'{name} парапет', x0, x1, y + k - 0.05, y + k + 0.05, z0, z1, trim)

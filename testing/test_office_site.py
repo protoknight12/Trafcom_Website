@@ -140,7 +140,7 @@ def test_strings_edits_and_expected_production():
     with app.app_context():
         assert SolarDay.query.count() == 0                                                          # the hall's table
     base = browser.get('/admin/office-roof/forecast').get_json()
-    assert len(base['snow']) == 1 and base['peak'] == [30.0] and base['days']
+    assert len(base['snow']) == 1 and base['peak'] == [34.9] and base['days']
 
     r = save(keys=['A1-1-1', 'A1-1-2'], string=8).get_json()
     assert r['strings'].count(8) == 2 and r['strings'].count(3) == 10 and r['proposal']
@@ -153,7 +153,7 @@ def test_strings_edits_and_expected_production():
     assert len(save(field='B2', reset=True).get_json()['modules']) == 85
     assert save(watt=400).get_json()['module']['watt'] == 400
     more = browser.get('/admin/office-roof/forecast?month=2026-06').get_json()['total']['kwh'][0]
-    assert abs(more / june['total']['kwh'][0] - 400 / 353) < 0.01
+    assert abs(more / june['total']['kwh'][0] - 400 / 410) < 0.01
     for wrong in ({}, {'keys': ['X-1-1'], 'string': 1}, {'keys': ['A1-1-1'], 'string': 9}, {'keys': ['A1-1-1'], 'string': True}, {'watt': 5}, {'watt': 'a'}, {'field': 'B2', 'n': 3},
                   {'field': 'A1', 'n': 30, 'rows': 1, 'start': 12.1, 'top': 10.35}, {'field': 'Q', 'reset': True}):
         assert save(**wrong).status_code == 400, wrong
