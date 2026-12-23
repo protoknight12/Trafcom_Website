@@ -35,6 +35,7 @@ import hvac
 import solar
 import fusionsolar
 import smartlogger
+import solar_plan
 import solar_site
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
 from openpyxl import Workbook
@@ -10296,9 +10297,18 @@ def _hall_page(initial):
 def factory3d():
     """Client-facing 3D model of the hall (layout in HallMachine). A machine linked to a ServiceMachineCard shows that card on click;
     admins get the editor and roof tabs and the full machine information on the same page.
-    ?site=office = the company's office with its own solar installation (static/hall3d/office/site.json); nothing of it is mixed with the hall."""
-    if _sun_site() == 'office':
-        return render_template('factory3d_office.html', site=_office().page(), is_admin=current_user.is_admin, active_page='factory3d')
+    ?site=office = the company's office with its own solar installation (static/hall3d/office/site.json); nothing of it is mixed with the hall.
+    ?site=velev = the planned installation ВЕЛЕВ (sites/velev/), for admins and the users they let in (velev_show())."""
+    place = _sun_site()
+    if place == 'office':
+        return render_template('factory3d_office.html', site=_office().page(), place=place, is_admin=current_user.is_admin, active_page='factory3d')
+    if place == 'velev':
+        extra = {}
+        if current_user.is_admin:
+            saved = _velev_saved()
+            extra = dict(saved=saved, plan=saved['inputs'], plan_fields=solar_plan.FIELDS, plan_groups=list(dict.fromkeys(f[5] for f in solar_plan.FIELDS.values())),
+                         plan_show=solar_plan.SHOW, users=User.query.filter(User.role != 'admin').order_by(User.username).all())
+        return render_template('factory3d_office.html', site=_velev(), place=place, is_admin=current_user.is_admin, active_page='factory3d', **extra)
     return _hall_page('3d')
 
 
@@ -10316,7 +10326,154 @@ def _office_site(changes):
 
 
 def _sun_site():
-    return 'office' if request.args.get('site') == 'office' else 'hall'
+    site = request.args.get('site')
+    if site == 'velev' and velev_show() is None:
+        abort(403)
+    return site if site in ('office', 'velev') else 'hall'
+
+
+# ВЕЛЕВ: a planned installation on another company's building. Its files are outside static/, because only admins and chosen users may see them.
+VELEV_DIR = os.path.join(app.root_path, 'sites', 'velev')
+_VELEV_KEY = 'settings.velev_plan'             # EditableText: {inputs of solar_plan, viewers: [user id], show: [keys of solar_plan.SHOW]}
+
+
+def _velev_saved():
+    try:
+        saved = json.loads(get_text(_VELEV_KEY, '{}'))
+    except ValueError:
+        saved = {}
+    return {'inputs': solar_plan.clean(saved.get('inputs')), 'viewers': [u for u in saved.get('viewers', []) if isinstance(u, int)],
+            'show': [k for k in solar_plan.SHOW if k in saved.get('show', [])]}
+
+
+@app.template_global()
+def velev_show():
+    """The sections of the plan the current user may see (a set, maybe empty = only the 3D model), None = the site is not theirs to open."""
+    if not current_user.is_authenticated:
+        return None
+    if current_user.is_admin:
+        return set(solar_plan.SHOW)
+    saved = _velev_saved()
+    return set(saved['show']) if current_user.id in saved['viewers'] else None
+
+
+@lru_cache(maxsize=16)
+def _velev_built(inputs):
+    with open(os.path.join(VELEV_DIR, 'site.json'), encoding='utf-8') as f:
+        site = json.load(f)
+    return solar_plan.build(site, _velev_plans(), json.loads(inputs))
+
+
+@lru_cache(maxsize=1)
+def _velev_plans():
+    with open(os.path.join(VELEV_DIR, 'plans.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _velev_result(v, show, edit=False, table='vc-table'):
+    """(the plan for clean inputs `v`, its HTML with only the sections `show`)."""
+    r = _velev_built(json.dumps(v, sort_keys=True))
+    groups = {}
+    for row in r['rows']:
+        groups.setdefault(row['group'], []).append(row)
+    return r, render_template('partials/velev_result.html', r=r, v=v, show=show, edit=edit, table=table, groups=groups.items(),
+                              roofs={x['id']: x['name'] for x in _velev()['roofs']})
+
+
+def _velev_title(r, v):
+    return f"Фотоволтаична централа {r['layout']['n'] * r['layout']['kw']:.1f} kWp".replace('.', ',') + (f" с батерия {v['battery']:g} kWh" if v['battery'] else '')
+
+
+def _velev_answer(v, show, edit=False):
+    """What the 3D page draws. Everything the reader may not see stays on the server."""
+    r, html = _velev_result(v, show, edit)
+    lay = r['layout']
+    fields = [{**{k: f[k] for k in ('roof', 'mount', 'tilt', 'pitch', 'size', 'down')}, 'at': [f['at'][i] for i in on],
+               **({'kwh': [round(f[lay['key']][i] * lay['kw'], 1) for i in on]} if edit else {})} for f, on in lay['parts']]
+    return jsonify(fields=fields, watt=lay['kw'] * 1000, title=_velev_title(r, v), html=html)
+
+
+@app.route('/velev/plan')
+@login_required
+def velev_plan():
+    """The saved plan for a user who was let in; it takes no input."""
+    show = velev_show()
+    if show is None:
+        abort(403)
+    return _velev_answer(_velev_saved()['inputs'], show)
+
+
+@app.route('/admin/velev/plan', methods=['POST'])
+@role_required('admin')
+def admin_velev_plan():
+    """JSON {inputs, save, viewers, show}: the plan for these inputs; with `save` they become the plan the chosen users see."""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    v = solar_plan.clean(data.get('inputs'))
+    if data.get('save'):
+        wanted = [u for u in data.get('viewers') or [] if isinstance(u, int)]
+        viewers = User.query.filter(User.id.in_(wanted), User.role != 'admin').all()
+        show = [k for k in solar_plan.SHOW if k in (data.get('show') or [])]
+        content = json.dumps({'inputs': v, 'viewers': [u.id for u in viewers], 'show': show}, ensure_ascii=False)
+        row = db.session.get(EditableText, _VELEV_KEY)
+        if row:
+            row.content = content
+        else:
+            db.session.add(EditableText(key=_VELEV_KEY, content=content))
+        db.session.commit()
+        log_action('Записан планът ВЕЛЕВ', details=f"Виждат го: {', '.join(u.username for u in viewers) or '-'}\nРаздели: {', '.join(solar_plan.SHOW[k] for k in show) or '-'}")
+    return _velev_answer(v, set(solar_plan.SHOW), edit=True)
+
+
+@app.route('/velev/print')
+@login_required
+def velev_print():
+    """The saved plan as a document, with the sections marked for the client - also when an admin opens it."""
+    if velev_show() is None:
+        abort(403)
+    saved = _velev_saved()
+    show = set(saved['show'])
+    r, html = _velev_result(saved['inputs'], show, table='doc-table')
+    return render_template('velev_print.html', site=_velev(), show=show, html=Markup(html), title=_velev_title(r, saved['inputs']), active_page='factory3d')
+
+
+@app.route('/admin/velev/offer', methods=['POST'])
+@role_required('admin')
+def admin_velev_offer():
+    """A new offer (Оферти) with every row of the saved plan at the client's price; it is edited, sent and printed there like any other."""
+    saved = _velev_saved()
+    v = saved['inputs']
+    r = _velev_built(json.dumps(v, sort_keys=True))
+    items, group = [], None
+    for x in r['rows']:
+        if not x['q']:
+            continue
+        if x['group'] != group:
+            group = x['group']
+            items.append({'type': 'text', 'name': group})
+        items.append({'type': 'text', 'name': x['name'], 'quantity': x['q'], 'unit': x['unit'], 'unit_price': x['price']})
+    clients = {u.client_id for u in User.query.filter(User.id.in_(saved['viewers'])) if u.client_id}
+    return _save_offer(None, form={
+        'items_json': json.dumps(items), 'object_title': f"{_velev_title(r, v)}, {_velev()['name']}", 'client_id': str(clients.pop()) if len(clients) == 1 else '',
+        'valid_until': (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d'),
+        'footer_notes': 'Количествата са по предварителен модел и се уточняват след оглед и конструктивно становище за покрива.\n'
+                        'Цената не включва усилване на покрива и увеличаване на мощността на трафопоста, ако се наложат.'})
+
+
+@lru_cache(maxsize=1)
+def _velev():
+    return solar_site.Site(os.path.join(VELEV_DIR, 'site.json')).page()
+
+
+@app.route('/velev/file/<name>')
+@login_required
+def velev_file(name):
+    """The 3D files (made by blender/build_velev.py and build_terrain.py)."""
+    if velev_show() is None:
+        abort(403)
+    if name not in ('velev.glb', 'terrain.glb'):
+        abort(404)
+    return send_from_directory(VELEV_DIR, name)
 
 
 @app.route('/admin/hall')
@@ -33796,13 +33953,14 @@ def _sun_at_local(local):
     return _sun_position(datetime.utcfromtimestamp(local.timestamp()))
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _horizon(site='hall'):
     """Height of the mountain skyline seen from the roof, degrees, one value per half degree of azimuth from north
-    (static/hall3d/horizon.json, the office's in static/hall3d/office/; made with the 3D map's mountains by blender/build_terrain.py).
+    (static/hall3d/horizon.json, the office's in static/hall3d/office/, ВЕЛЕВ's in sites/velev/; made with the 3D map's mountains by blender/build_terrain.py).
     No file = a flat horizon."""
     try:
-        with open(os.path.join(app.static_folder, 'hall3d', 'office' if site == 'office' else '', 'horizon.json'), encoding='utf-8') as f:
+        folder = VELEV_DIR if site == 'velev' else os.path.join(app.static_folder, 'hall3d', 'office' if site == 'office' else '')
+        with open(os.path.join(folder, 'horizon.json'), encoding='utf-8') as f:
             return json.load(f)
     except (OSError, ValueError):
         return [0.0] * 720
@@ -33834,7 +33992,7 @@ def _sun_lit_periods(start, step=5, site='hall'):
     return above([p['altitude'] for p in pos]), above([p['altitude'] - _horizon_altitude(p['azimuth'], site) for p in pos])
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=6)
 def _sun_year(year, site='hall'):
     weeks = []
     for w in range(53):

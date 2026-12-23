@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% include 'partials/favicon.html' %}
-    <title>{{ _('Офис на Трафком ООД') }} - {{ _('Фабрика 3D') }} - Trafcom</title>
+    <title>{{ site.name if place == 'velev' else _('Офис на Трафком ООД') }} - {{ _('Фабрика 3D') }} - Trafcom</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <style>
         .f3-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
@@ -42,7 +42,7 @@
 <body>
 {% include 'partials/navbar.html' %}
 <main class="dashboard-container" style="margin-top: 20px; max-width: 98vw;">
-    <h1 style="margin-top:0">{{ _('Фабрика 3D') }}: {{ _('Офис на Трафком ООД') }}</h1>
+    <h1 style="margin-top:0">{{ _('Фабрика 3D') }}: {{ site.name ~ ' (проект)' if place == 'velev' else _('Офис на Трафком ООД') }}</h1>
     <div class="f3-bar" id="f3-tabs">
         {% include 'partials/factory3d_sites.html' %}
     </div>
@@ -55,10 +55,10 @@
             <button type="button" class="f3-btn" data-v="back">{{ _('Отзад') }}</button>
             <button type="button" class="f3-btn" data-v="mountains">⛰ {{ _('Слънце и планини') }}</button>
         </div>
-        {% if is_admin %}<a class="f3-btn" style="text-decoration:none" href="{{ url_for('admin_office_roof') }}">☀ Покрив, стрингове и прогноза</a>
+        {% if is_admin and place == 'office' %}<a class="f3-btn" style="text-decoration:none" href="{{ url_for('admin_office_roof') }}">☀ Покрив, стрингове и прогноза</a>
         <a class="f3-btn" style="text-decoration:none" href="{{ url_for('admin_office_power') }}">📈 Консумация, производство и лог</a>{% endif %}
     </div>
-    {% if is_admin %}<div id="f3-live" class="f3-card">Производство на живо: зареждане...</div>{% endif %}
+    {% if place == 'velev' %}{% include 'partials/velev_calc.html' %}{% elif is_admin %}<div id="f3-live" class="f3-card">Производство на живо: зареждане...</div>{% endif %}
     <div id="f3-wrap">
         <div id="f3-wait">{{ _('Зареждане на 3D моделите...') }}</div>
         <div id="f3-sunbar" class="f3-card">
@@ -74,8 +74,9 @@
         <div id="f3-solar" class="f3-card"></div>
         <div id="f3-credit">{{ _('Релеф') }}: Copernicus DEM GLO-30 © DLR e.V. / Airbus DS · {{ _('Снимка') }}: <a href="https://cloudless.eox.at" style="color:inherit" target="_blank" rel="noopener">EOxCloudless</a> © EOX (Copernicus Sentinel)</div>
     </div>
+    {% if place == 'velev' %}<div id="vc-result" class="vc-result"></div>{% endif %}
     <p style="font-size:0.85rem;color:var(--text-muted)">{{ _('Предварителен модел: височините, наклоните и мощността на панелите са приблизителни.') }}
-        {% if is_admin %}<br>Инвертор: {{ site.inverter }}. Приети стойности: {{ site.assumed|join('; ') }}.{% endif %}</p>
+        {% if is_admin or place == 'velev' %}<br>{% if site.inverter %}Инвертор: {{ site.inverter }}. {% endif %}Приети стойности: {{ site.assumed|join('; ') }}.{% endif %}</p>
 </main>
 <script type="module">
 import * as THREE from 'three';
@@ -99,8 +100,9 @@ controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2 - 0.02; cont
 const hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 0.4), sun = new THREE.DirectionalLight(0xffffff, 2.4);
 sun.castShadow = true; sun.shadow.normalBias = 0.03;
 { const s = matchMedia('(pointer: coarse)').matches ? 2048 : Math.min(4096, renderer.capabilities.maxTextureSize); sun.shadow.mapSize.set(s, s); }
-Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45 });
-sun.target.position.set(CX, 6, CZ); scene.add(hemi, sun, sun.target);
+const HALF = SITE.flat ? 115 : 45;         // metres around the middle that the shadow map covers
+Object.assign(sun.shadow.camera, { left: -HALF, right: HALF, top: HALF, bottom: -HALF });
+sun.target.position.set(...(SITE.flat ? [CX - 24, 6, CZ - 38] : [CX, 6, CZ])); scene.add(hemi, sun, sun.target);
 const sunMarker = new THREE.Mesh(new THREE.SphereGeometry(175, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffd34d, fog: false })); scene.add(sunMarker);
 
 // ---- modules: one box with a cell grid each, lying in the plane of its roof or frame; local x = length (down the slope), z = width ----
@@ -113,7 +115,7 @@ const M = SITE.module, geo = new THREE.BoxGeometry(M.l, 0.04, M.w), MODULES = SI
     o.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(n, z), n, z)); o.position.set(...m.c);
     o.castShadow = o.receiveShadow = true; o.userData = { slope: m.roof, shade: [] }; scene.add(o); return o;
 });
-const BLOCKERS = MODULES.map(o => { const b = new THREE.Mesh(geo, cellMat); b.position.copy(o.position); b.quaternion.copy(o.quaternion); b.userData.shade = 'panels'; return b; });      // the modules as casters for each other (not drawn)
+const BLOCKERS = SITE.roofs.every(r => r.kind === 'house') ? [] : MODULES.map(o => { const b = new THREE.Mesh(geo, cellMat); b.position.copy(o.position); b.quaternion.copy(o.quaternion); b.userData.shade = 'panels'; return b; });      // the modules as casters for each other (not drawn)
 const VEILS = SITE.veils.filter(([, , , , , , stop]) => stop >= 0.3).map(([x, z, foot, top, r0, r1], i) => {      // the mast and the trees as the expected production counts them: plain bodies (not drawn)
     const o = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, top - foot, 10), cellMat); o.position.set(x, (foot + top) / 2, z); o.userData.shade = i < SITE.veils.length - SITE.trees ? 'mast' : 'tree'; return o; });
 const LEAVES = new Set();                // the trees' materials: a little light of their own by day, or the pictures go black under a low sun
@@ -125,7 +127,7 @@ let CASTERS = [...VEILS], TERRAIN = null, SHADE = null;
     const c = document.createElement('canvas'); c.width = 1024; c.height = 128; const g = c.getContext('2d');
     g.font = 'bold 72px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 12; g.strokeStyle = '#ffffff'; g.fillStyle = '#1b2430';
     g.strokeText(SITE.name, 512, 64); g.fillText(SITE.name, 512, 64);
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, toneMapped: false, fog: false })); s.scale.set(16, 2, 1); s.position.set(10, 15, 11); s.renderOrder = 10; scene.add(s);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, toneMapped: false, fog: false })); s.scale.set(16, 2, 1); s.position.set(...(SITE.flat ? [CX, 17, CZ] : [10, 15, 11])); s.renderOrder = 10; scene.add(s);
 }
 {   // the plot's boundary
     const p = SITE.contour.concat([SITE.contour[0]]).flatMap(([x, z], i, all) => { if (!i) return [new THREE.Vector3(x, ground(x, z) + 0.15, z)];
@@ -144,26 +146,27 @@ function yard(height) {                    // the sloping plot, running into the
     const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map, color: new THREE.Color(1.75, 1.6, 1.15), roughness: 1, side: THREE.DoubleSide })); m.receiveShadow = true; scene.add(m); YARD = m; lawn();
 }
 const files = [
-    loadGltf("{{ url_for('static', filename='hall3d/office/office.glb') }}").then(g => {
+    loadGltf("{{ url_for('velev_file', name='velev.glb') if place == 'velev' else url_for('static', filename='hall3d/office/office.glb') }}").then(g => {
         g.scene.traverse(o => { if (!o.isMesh) return; o.castShadow = o.receiveShadow = true;
             const name = (o.name + ' ' + (o.parent ? o.parent.name : ''));
+            if (/Земя|Прозорец/.test(name)) { o.castShadow = false; return; }
             if (o.material.name === 'Терен') { GRASS = o.material; GRASS.side = THREE.DoubleSide; lawn(); }
             if (/Дърво/.test(name)) { LEAVES.add(o.material); o.material.emissive.set(0xffffff); o.material.emissiveMap = o.material.map; o.receiveShadow = false; o.material.alphaTest = 0.4; o.material.side = THREE.DoubleSide; }
-            if (/Мачта|Дърво|Двор/.test(name)) return;                  // drawn with their shadows; counted through VEILS
+            if (/Мачта|Дърво|Двор|Трупи|Стърготини|Транспортьор|Трафопост/.test(name)) return;                  // drawn with their shadows; counted through VEILS
             o.userData.shade = /Комин/.test(name) ? 'chimney' : /Съсед/.test(name) ? 'block' : 'roof'; CASTERS.push(o); });
         scene.add(g.scene);
     }),
-    loadGltf("{{ url_for('static', filename='hall3d/office/terrain.glb') }}").then(g => { TERRAIN = terrain(g, CX, CZ); scene.add(TERRAIN); yard(TERRAIN.userData.height); }),
+    loadGltf("{{ url_for('velev_file', name='terrain.glb') if place == 'velev' else url_for('static', filename='hall3d/office/terrain.glb') }}").then(g => { TERRAIN = terrain(g, CX, CZ); scene.add(TERRAIN); if (!SITE.flat) yard(TERRAIN.userData.height); }),
     new RGBELoader().loadAsync("{{ url_for('static', filename='hall3d/env.hdr') }}").then(t => { const pm = new THREE.PMREMGenerator(renderer); t.mapping = THREE.EquirectangularReflectionMapping; scene.environment = pm.fromEquirectangular(t).texture; t.dispose(); pm.dispose(); }),
 ];
 Promise.allSettled(files.map(p => p.catch(e => { console.warn('office3d:', e); throw e; }))).then(r => {
     if (r[0].status === 'rejected') $('f3-wait').textContent = "{{ _('3D моделът не се зареди. Презаредете страницата.') }}"; else $('f3-wait').remove();
-    if (r[1].status === 'rejected') yard((x, z) => ground(x, z));
+    if (r[1].status === 'rejected' && !SITE.flat) yard((x, z) => ground(x, z));
     applySun();
 });
 
 // ---- camera ----
-const VIEWS = { iso: [[-22, 36, 58], [CX, 5, CZ]], top: [[CX - 0.01, 68, CZ], [CX, 5, CZ]], front: [[-38, 14, 16], [CX, 6, CZ]], back: [[66, 32, -4], [26, 8, 16]], mountains: [[CX + 230, 165, CZ - 370], [CX, 125, CZ]] };
+const VIEWS = SITE.flat ? { iso: [[-55, 105, 45], [32, 3, -52]], top: [[32, 235, -43], [32, 3, -43.01]], front: [[32, 75, -165], [32, 5, -75]], back: [[32, 60, -5], [32, 6, -82]], mountains: [[CX + 330, 210, CZ - 420], [CX, 90, CZ]] } : { iso: [[-22, 36, 58], [CX, 5, CZ]], top: [[CX - 0.01, 68, CZ], [CX, 5, CZ]], front: [[-38, 14, 16], [CX, 6, CZ]], back: [[66, 32, -4], [26, 8, 16]], mountains: [[CX + 230, 165, CZ - 370], [CX, 125, CZ]] };
 let anim = null;
 function goView(v, now) { const [p, t] = VIEWS[v].map(a => new THREE.Vector3(...a)); if (innerWidth < 760) p.sub(t).multiplyScalar(1.5).add(t);
     if (now) { camera.position.copy(p); controls.target.copy(t); } else anim = { t: 0, p0: camera.position.clone(), t0: controls.target.clone(), p, q: t }; }
@@ -177,13 +180,14 @@ const CAUSE = { mountain: "{{ _('планината') }}", roof: "{{ _('покр
 const skyFree = () => LIT.some(([a, b]) => SUN.m >= a && SUN.m < b);
 function applySun() {
     if (!SUN) return;
-    const v = sunVector(SUN.az, SUN.alt, SITE.az), up = SUN.alt > 0, k = Math.max(0, v.y), d = TERRAIN ? 13000 : 90;
+    {% if place == 'velev' %}turn();
+    {% endif %}const v = sunVector(SUN.az, SUN.alt, SITE.az), up = SUN.alt > 0, k = Math.max(0, v.y), d = TERRAIN ? 13000 : 90;
     sun.position.copy(sun.target.position).addScaledVector(v, d); sun.shadow.camera.far = d + 170; sun.shadow.camera.near = Math.max(1, d - 13000 + 1); sun.shadow.camera.updateProjectionMatrix();
     sunMarker.position.copy(sun.target.position).addScaledVector(v, 13000); sunMarker.visible = up;
     if (TERRAIN) TERRAIN.userData.light(v);
     SHADE = null; MODULES.forEach(m => { m.userData.shade = []; });
     if (up) {
-        SHADE = panelShade(MODULES, [...CASTERS, ...BLOCKERS], v, { l: M.l, w: M.w, blocked: TERRAIN && TERRAIN.userData.blocked, behind: !TERRAIN && !skyFree(), slopes: SITE.roofs.length });
+        SHADE = panelShade(MODULES.filter(m => m.visible), [...CASTERS, ...BLOCKERS], v, { l: M.l, w: M.w, blocked: TERRAIN && TERRAIN.userData.blocked, behind: !TERRAIN && !skyFree(), slopes: SITE.roofs.length });
     }
     const free = SHADE && SHADE.sunny;
     LEAVES.forEach(m => { m.emissiveIntensity = up ? 0.35 : 0.03; });
@@ -197,10 +201,10 @@ function applySun() {
 function card() {
     const box = $('f3-solar'), add = (p, text, css) => { const d = document.createElement('div'); d.textContent = text; if (css) d.style.cssText = css; p.append(d); return d; };
     box.replaceChildren(); add(box, "☀ {{ _('Соларни панели') }}", 'font-weight:bold');
-    add(box, MODULES.length + " {{ _('модула') }} · ≈ " + (MODULES.length * M.watt / 1000).toFixed(0) + ' kWp');
+    add(box, MODULES.filter(m => m.visible).length + " {{ _('модула') }} · ≈ " + (MODULES.filter(m => m.visible).length * M.watt / 1000).toFixed(0) + ' kWp');
     if (SUN && SUN.alt <= 0) add(box, "{{ _('Няма пряка светлина (нощ)') }}");
     SITE.roofs.forEach((r, i) => {
-        const n = MODULES.filter(m => m.userData.slope === i).length; if (!n) return;
+        const n = MODULES.filter(m => m.visible && m.userData.slope === i).length; if (!n) return;
         const sl = add(box, ''); sl.className = 'sl'; add(sl, r.name, 'font-weight:bold');
         add(sl, n + " {{ _('модула') }} · {{ _('наклон') }} ≈ " + Math.round(r.tilt) + '°');
         const s = SHADE && SHADE[i]; if (s) add(sl, s.shaded ? "{{ _('Засенчени панели') }}: " + s.shaded + ' / ' + s.total + ' (' + Object.entries(s.by).map(([c, q]) => CAUSE[c] + ' ' + q).join(', ') + ')' : "{{ _('Няма засенчени панели') }}", s.shaded ? 'color:#e0566a' : '');
@@ -213,7 +217,7 @@ function setMinute(m, exact) {
 }
 function loadSun() {
     const want = nowMode ? '' : sunDate;
-    fetch("{{ url_for('api_hall_sun', site='office') }}" + (want ? '&date=' + want : '')).then(r => r.json()).then(d => {
+    fetch("{{ url_for('api_hall_sun', site=place) }}" + (want ? '&date=' + want : '')).then(r => r.json()).then(d => {
         if (want !== (nowMode ? '' : sunDate)) return;                         // another date was picked meanwhile
         DAY = d.day; LIT = d.lit; sunDate = d.date; $('f3-sundate').value = d.date;
         $('f3-sunlit').textContent = LIT.length ? "{{ _('Пряко слънце върху панелите') }}: " + LIT.map(([a, b]) => hm(a) + '–' + hm(b)).join(', ') : "{{ _('Няма пряко слънце този ден') }}";
@@ -221,7 +225,7 @@ function loadSun() {
     }).catch(() => { });
 }
 function drawYear() {
-    if (!YEAR) { YEAR = []; fetch("{{ url_for('api_hall_sun_year', site='office') }}").then(r => r.json()).then(d => { YEAR = d.weeks; drawYear(); }).catch(() => { YEAR = null; }); }
+    if (!YEAR) { YEAR = []; fetch("{{ url_for('api_hall_sun_year', site=place) }}").then(r => r.json()).then(d => { YEAR = d.weeks; drawYear(); }).catch(() => { YEAR = null; }); }
     drawSunYear($('f3-sunyear'), YEAR || [], sunDate, Number($('f3-sunmin').value));
 }
 $('f3-sunmin').oninput = e => { nowMode = false; if (DAY.length) setMinute(Number(e.target.value)); };
@@ -238,7 +242,9 @@ $('f3-sunplay').onclick = e => {           // 20 minutes a second from sunrise (
 };
 loadSun(); setInterval(() => { if (nowMode && !document.hidden) loadSun(); }, 60000);
 
-{% if is_admin %}
+{% if place == 'velev' %}
+{% include 'partials/velev_calc.js' %}
+{% elif is_admin %}
 // ---- live data of the installation (read by the server: its SmartLogger every 10 s, else FusionSolar every 5 minutes) ----
 const num = (v, d) => v == null ? '–' : v.toLocaleString('bg-BG', { minimumFractionDigits: d, maximumFractionDigits: d });
 function showLive(d) {

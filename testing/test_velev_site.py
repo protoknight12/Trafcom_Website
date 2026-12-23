@@ -1,0 +1,126 @@
+"""The planned site ВЕЛЕВ (sites/velev/): its files belong together, the sums add up, and only admins and chosen users see it."""
+import json
+import math
+import os
+import struct
+import tempfile
+
+os.environ['SECRET_KEY'] = 'test-secret-key-not-for-production'
+os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'velev.db').replace('\\', '/')
+
+import solar_plan
+import solar_site
+from app import Offer, User, _horizon, _velev_plans, app, db
+
+FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sites', 'velev')
+SITE = solar_site.Site(os.path.join(FOLDER, 'site.json'))
+
+
+def test_every_module_lies_whole_on_its_roof_away_from_the_light_sheets():
+    with open(os.path.join(FOLDER, 'plans.json')) as f:
+        plans = json.load(f)
+    roofs = {r['id']: r for r in SITE.data['roofs']}
+    assert set(plans) == {'600', '720'}
+    for f in plans['600'] + plans['720']:
+        a, (l, w) = math.radians(f['down'] - SITE.az), f['size']
+        for t in map(math.radians, f['tilt']):
+            for x, y, z in f['at']:
+                for i, j in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
+                    u, v = i * l / 2 * math.cos(t), j * w / 2
+                    px, pz = x + math.cos(a) * u - math.sin(a) * v, z + math.sin(a) * u + math.cos(a) * v
+                    xs, zs = zip(*roofs[f['roof']]['poly'])
+                    assert min(xs) <= px <= max(xs) and min(zs) <= pz <= max(zs), (f['roof'], f['mount'])
+                    assert y - i * l / 2 * math.sin(t) > SITE.height(f['roof'], px, pz) + 0.05, (f['roof'], f['mount'], f['tilt'])
+                    assert not any(k[0] + 0.02 < px < k[1] - 0.02 and k[2] + 0.02 < pz < k[3] - 0.02 for k in SITE.data['keep_out'])
+        assert len(f['at']) == len(f['trees']) == len(f['cut']) and all(p <= q + 0.11 for p, q in zip(f['trees'], f['cut']))
+        assert all(600 < v < 1300 for v in f['cut']) and abs(sum(f['months']['cut']) - 1) < 0.001
+
+
+def test_model_has_the_roofs_of_the_site_data():
+    with open(os.path.join(FOLDER, 'velev.glb'), 'rb') as f:
+        f.seek(12)
+        g = json.loads(f.read(struct.unpack('<II', f.read(8))[0]))
+    node = next(n for n in g['nodes'] if n['name'].startswith('Покрив'))
+    acc = [g['accessors'][p['attributes']['POSITION']] for p in g['meshes'][node['mesh']]['primitives']]
+    corners = [c for r in SITE.corners.values() for c in r]
+    for axis in range(3):
+        assert abs(max(a['max'][axis] for a in acc) - max(c[axis] for c in corners)) < 0.02
+
+
+def plan(**inputs):
+    with open(os.path.join(FOLDER, 'plans.json')) as f:
+        v = solar_plan.clean(inputs)
+        return v, solar_plan.build(SITE.data, json.load(f), v)
+
+
+def test_the_electricity_adds_up():
+    v, r = plan(battery=200, power=100)
+    for year, size in ((r['without'], 0), (r['with'], 200)):
+        lost = year['charged'] * (1 / math.sqrt(0.9) - math.sqrt(0.9))
+        assert abs(year['made'] + year['bought'] - year['load'] - year['sold'] - year['lost'] - lost) < 1
+        assert abs(year['load'] - 250000) < 500 and abs(year['made'] - r['layout']['kwh']) < r['layout']['kwh'] * 0.01
+    assert r['with']['saved'] >= r['without']['saved']                       # the battery is used only where it helps
+    flat = plan(battery=200, price_noon=0.1, price_evening=0.1, price_night=0.1, load=0)[1]
+    assert flat['with']['cycles'] == 0                                      # nothing to gain with one price and no consumption
+    sun_only = plan(charge_grid='no', load=2000)[1]['with']
+    assert sun_only['charged'] < r['with']['charged']
+    assert plan(export=0, battery=0)[1]['without']['sold'] == 0
+
+
+def test_the_money_adds_up():
+    v, r = plan(markup=10, reserve=0, rows={'panel': {'q': 100, 'cost': 50}, 'nothing': {'q': 1}}, extra=[{'name': 'Ред', 'q': 2, 'cost': 10}])
+    rows = {x['key'] or x['name']: x for x in r['rows']}
+    assert rows['panel']['sum'] == 5500 and rows['Ред']['sum'] == 22 and 'nothing' not in rows
+    assert abs(r['finance']['capex'] - sum(x['sum'] for x in r['rows'])) < 0.01
+    assert abs(solar_plan.irr([-100, 60, 60]) - 0.1307) < 0.001 and solar_plan.irr([-100, 10]) is None
+    f = plan(loan=100, interest=0, loan_years=5)[1]['finance']
+    assert abs(f['pay'] * 5 - f['own']) < 0.01
+    odd = solar_plan.clean({'kwp': 'nan', 'battery': -5, 'panel': 'x', 'mount': ['a'], 'rows': 7, 'extra': [3], 'shift_from': 20, 'shift_to': 5})
+    assert odd['kwp'] == 200 and odd['battery'] == 0 and odd['panel'] == '720' and odd['shift_to'] == 21
+    plan(kwp=1, battery=0, load=0), plan(kwp=900, where='all', mount='flush', panel='600')
+
+
+def test_who_sees_what():
+    app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+    with app.app_context():
+        db.create_all()
+        db.session.add_all([User(username='boss', password='x', role='admin'), User(username='guest', password='x'), User(username='velev', password='x')])
+        db.session.commit()
+        ids = {u.username: u.id for u in User.query}
+
+    def browser(who):
+        b = app.test_client()
+        if who:
+            with b.session_transaction() as s:
+                s['_user_id'], s['_fresh'] = str(ids[who]), True
+        return b
+    urls = ['/factory3d?site=velev', '/api/hall/sun?site=velev', '/velev/file/velev.glb', '/velev/plan', '/velev/print']
+
+    def opened(who):
+        return [browser(who).get(u).status_code == 200 for u in urls]
+    assert opened(None) == opened('guest') == opened('velev') == [False] * 5 and opened('boss') == [True] * 5
+    body = {'save': True, 'inputs': {'markup': 37}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'x']}
+    for who in (None, 'guest', 'velev'):
+        browser(who).post('/admin/velev/plan', json=body)
+        assert browser(who).post('/admin/velev/offer').headers['Location'].find('/admin/offers') < 0
+    assert opened('velev') == [False] * 5                                    # none of them could let anybody in
+    full = browser('boss').post('/admin/velev/plan', json=body).get_json()
+    assert 'Наш разход' in full['html'] and 'kwh' in full['fields'][0]
+    assert opened('velev') == [True] * 5 and opened('guest') == [False] * 5
+    client = browser('velev')
+    seen = client.get('/velev/plan').get_json()
+    page = client.get('/factory3d?site=velev').get_data(as_text=True)
+    paper = client.get('/velev/print').get_data(as_text=True)
+    assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
+    for text in (seen['html'], page, paper):
+        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field'))
+    client.post('/admin/velev/plan', json={**body, 'show': list(solar_plan.SHOW)})
+    assert client.get('/velev/plan').get_json() == seen                       # and the client changed nothing
+    assert 'ВЕЛЕВ' in client.get('/factory3d').get_data(as_text=True) and 'ВЕЛЕВ' not in browser('guest').get('/factory3d').get_data(as_text=True)
+    assert browser('boss').get('/velev/file/site.json').status_code == 404
+    assert _horizon('velev') != _horizon('office') and len(_horizon('velev')) == 720
+    assert browser('boss').post('/admin/velev/offer').status_code == 302
+    with app.app_context():
+        offer = Offer.query.one()
+        total = solar_plan.build(SITE.data, _velev_plans(), solar_plan.clean({'markup': 37}))['finance']['capex']
+        assert abs(offer.total - total) < 0.05 and offer.items[0].name == 'Панели и конструкция'

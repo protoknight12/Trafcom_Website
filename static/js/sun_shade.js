@@ -55,16 +55,16 @@ export function roofCasters({ D, H }, capMat, trimMat) {
 }
 
 // 5 points of every module are checked against the mountains (blocked(p, v), see hall_terrain.js; null = only `behind` is known) and the casters.
-// modules: objects with userData.slope; each gets userData.shade = [causes]. Result per slope: {total, shaded, light: sunlit part of the points, by: {cause: modules}}
+// modules: objects with userData.slope; each gets userData.shade = [causes] (userData.l / w = its own size when they differ). Result per slope: {total, shaded, light: sunlit part of the points, by: {cause: modules}}
 const ray = new THREE.Raycaster(), P = new THREE.Vector3();
 export function panelShade(modules, casters, v, { l, w, blocked = null, behind = false, slopes = 2 }) {
-    const res = Array.from({ length: slopes }, () => ({ total: 0, shaded: 0, light: 0, by: {} })), x = l * 0.45, z = w * 0.45;
+    const res = Array.from({ length: slopes }, () => ({ total: 0, shaded: 0, light: 0, by: {} })), at = (a, b) => [[0, 0], [-a, -b], [a, -b], [-a, b], [a, b]];
     let sunny = !blocked && !behind;
     casters.forEach(c => c.updateWorldMatrix(true, false));
     modules.forEach(m => {
         const why = new Set(), s = res[m.userData.slope]; let free = 0;
         m.updateWorldMatrix(true, false);
-        [[0, 0], [-x, -z], [x, -z], [-x, z], [x, z]].forEach(([a, b]) => {
+        at((m.userData.l || l) * 0.45, (m.userData.w || w) * 0.45).forEach(([a, b]) => {
             m.localToWorld(P.set(a, 0.05, b)); let c = null;
             if (behind || (blocked && blocked(P, v))) c = 'mountain';
             else { sunny = true; ray.set(P, v); const hit = ray.intersectObjects(casters, false)[0]; if (hit) c = hit.object.userData.shade || 'block'; }

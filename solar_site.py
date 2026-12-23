@@ -89,9 +89,9 @@ class Site:
                 out.update((k, s) for s, n in parts for _, k in zip(range(n), keys))
             return out
 
-        proposed, best = wiring(d['strings']), wiring(d['best'])
+        proposed, best = wiring(d.get('strings', {})), wiring(d.get('best', {}))
         self.best = [best.get(m['key'], 0) for m in self.modules]               # recommended strings; None once the number of modules was edited
-        if 0 in self.best or len(self.best) != sum(n for parts in d['best'].values() for _, n in parts):
+        if 0 in self.best or len(self.best) != sum(n for parts in d.get('best', {}).values() for _, n in parts):
             self.best = None
         self.days = {}                           # finished days of expected production, kept here by _solar_days()
         self.proposal = not changes.get('confirmed')
@@ -109,10 +109,12 @@ class Site:
             self.chimneys.append([x, z, round(foot, 2), round(foot + h, 2)])
             self.top = np.where((abs(gx - x) < 0.3) & (abs(gz - z) < 0.3), foot + h, self.top)
         # what lets a part of the light through: [x, z, foot, top, radius at the foot, radius at the top, part stopped]
-        x, z, head = d['mast']
-        self.veils = [[x, z, 0, head - 1, MAST[0], MAST[0], MAST[1]], [x, z, head - 1, head, 0.6, 0.6, 0.3]]
-        self.veils += [[x, z - 0.55, y - r, y + r, r, r, 0.8] for y, r in ((head - 3.5, 0.6), (head - 5.5, 0.45))]           # the two dishes
-        self.veils += [[x, z, top * 0.25, top, r, 0.1 * r, TREES[kind]] for x, z, top, r, kind in d['trees']]
+        self.veils = []
+        if 'mast' in d:
+            x, z, head = d['mast']
+            self.veils = [[x, z, 0, head - 1, MAST[0], MAST[0], MAST[1]], [x, z, head - 1, head, 0.6, 0.6, 0.3]]
+            self.veils += [[x, z - 0.55, y - r, y + r, r, r, 0.8] for y, r in ((head - 3.5, 0.6), (head - 5.5, 0.45))]           # the two dishes
+        self.veils += [[x, z, top * 0.25, top, r, d.get('crown', 0.1) * r, TREES[kind]] for x, z, top, r, kind in d['trees']]
 
     @lru_cache(maxsize=8000)
     def light(self, azimuth, altitude):
@@ -152,7 +154,7 @@ class Site:
     def page(self):
         """What the pages draw."""
         d = self.data
-        return {**{k: d[k] for k in ('name', 'address', 'az', 'centre', 'ground', 'contour', 'module', 'inverter', 'assumed', 'neighbours', 'mast')},
+        return {**{k: d[k] for k in ('name', 'address', 'az', 'centre', 'ground', 'contour', 'module', 'inverter', 'assumed', 'neighbours', 'mast', 'flat') if k in d},
                 'roofs': [{'id': r['id'], 'name': r['name'], 'down': r['down'], 'tilt': r['tilt'], 'corners': self.corners[r['id']], 'normal': n,
                            'kind': 'rack' if r.get('rack') else 'open' if r.get('open') else 'house'}
                           for r, n in zip(d['roofs'], self.normals)],

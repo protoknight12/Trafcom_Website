@@ -1,0 +1,42 @@
+{# the controls of the planned installation (admins); the script is velev_calc.js, the results come from the server as partials/velev_result.html #}
+<style>
+    .vc-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 14px; margin: 8px 0; }
+    .vc-form label { display: flex; flex-direction: column; gap: 2px; font-size: .82rem; color: var(--text-muted); }
+    .vc-form input, .vc-form select { width: 100%; box-sizing: border-box; }
+    #vc details summary { cursor: pointer; font-weight: bold; padding: 4px 0; }
+    .vc-result { margin-top: 14px; }
+    .vc-result h3 { margin: 18px 0 6px; } .vc-scroll { overflow-x: auto; }
+    .vc-table { border-collapse: collapse; width: 100%; font-size: .85rem; } .vc-table th, .vc-table td { padding: 4px 10px 4px 0; text-align: left; border-bottom: 1px solid var(--border-color); }
+    .vc-table .num { text-align: right; white-space: nowrap; } .vc-table input { width: 100px; } .vc-table .on { font-weight: bold; }
+    .vc-tiles { display: flex; flex-wrap: wrap; gap: 8px 26px; } .vc-tiles small { display: block; color: var(--text-muted); } .vc-tiles b { font-size: 1.15rem; }
+</style>
+<div class="f3-card" id="vc" style="margin-bottom:12px">
+    <div id="vc-out" aria-live="polite">Зареждане на сметката...</div>
+    {% if is_admin %}
+    <form id="vc-form" onsubmit="return false">
+    {% for group in plan_groups %}
+        <details{{ ' open' if loop.first else '' }}><summary>{{ group }}</summary><div class="vc-form">
+        {% for key, (default, low, high, label, unit, g) in plan_fields.items() if g == group %}
+            <label>{{ label }}{% if unit %}, {{ unit }}{% endif %}
+            {% if low is mapping %}<select name="{{ key }}">{% for k, text in low.items() %}<option value="{{ k }}"{{ ' selected' if k == plan[key] else '' }}>{{ text }}</option>{% endfor %}</select>
+            {% else %}<input type="number" step="any" min="{{ low }}" max="{{ high }}" name="{{ key }}" value="{{ plan[key]|int if plan[key] == plan[key]|int else plan[key] }}">{% endif %}</label>
+        {% endfor %}
+        </div></details>
+    {% endfor %}
+        <details><summary>Какво вижда клиентът</summary>
+            <p style="margin:4px 0;color:var(--text-muted)">Избраните потребители отварят тази страница без контролите и не могат да променят нищо. Виждат 3D модела и отметнатото тук, по последния запис.</p>
+            <div style="display:flex;flex-wrap:wrap;gap:6px 18px">{% for k, text in plan_show.items() %}<label><input type="checkbox" name="show" value="{{ k }}"{{ ' checked' if k in saved.show else '' }}> {{ text }}</label>{% endfor %}</div>
+            <label style="display:block;margin-top:8px">Потребители (Ctrl за няколко)<br><select id="vc-viewers" multiple size="6" style="min-width:260px">{% for u in users %}<option value="{{ u.id }}"{{ ' selected' if u.id in saved.viewers else '' }}>{{ u.username }}{% if u.full_name != u.username %} ({{ u.full_name }}){% endif %}</option>{% endfor %}</select></label>
+            <a href="{{ url_for('admin_users') }}">Към потребителите</a>
+        </details>
+    </form>
+    <div class="f3-bar" style="margin:10px 0 0">
+        <button type="button" class="f3-btn active" id="vc-save">💾 Запиши</button>
+        <button type="button" class="f3-btn" id="vc-print">🖨 Запиши и отвори бизнес плана</button>
+        <button type="button" class="f3-btn" id="vc-offer">📄 Запиши и създай оферта</button>
+        <button type="button" class="f3-btn" id="vc-csv">⬇ Местата на панелите в CSV</button>
+        <span id="vc-state" role="status" style="color:var(--text-muted)"></span>
+    </div>
+    <form id="vc-offer-form" method="post" action="{{ url_for('admin_velev_offer') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"></form>
+    {% else %}<div class="f3-bar" style="margin:10px 0 0"><a class="f3-btn" style="text-decoration:none" href="{{ url_for('velev_print') }}">🖨 За печат</a></div>{% endif %}
+</div>

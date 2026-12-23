@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% include 'partials/favicon.html' %}
+    <title>{{ site.name }} - фотоволтаична централа</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    {% include 'partials/print_doc.html' %}
+    {% from 'partials/company.html' import party, contact_line %}
+    <style>
+        .doc-sheet h3 { margin: 14px 0 4px; break-after: avoid; } .doc-sheet svg { break-inside: avoid; } .doc-sheet .on { font-weight: 700; }
+        .doc-sheet .vc-tiles { display: flex; flex-wrap: wrap; gap: 4px 22px; } .doc-sheet .vc-tiles small { display: block; }
+    </style>
+</head>
+<body class="doc-page">
+{% include 'partials/navbar.html' %}
+<div class="doc-toolbar no-print">
+    <a href="{{ url_for('factory3d', site='velev') }}" class="btn-secondary" style="padding: 10px 18px; border-radius: var(--border-radius-sm); font-weight: 600; font-size: 0.88rem;">← Обратно</a>
+    <button class="btn-submit" style="padding: 12px 24px;" onclick="window.print()">Печат / PDF</button>
+</div>
+<div class="doc-sheet"><table class="doc-frame">
+    <thead><tr><td>{% include 'partials/doc_header.html' %}</td></tr></thead>
+    <tbody><tr><td class="doc-body">
+    <div class="doc-titlebar"><div><div class="doc-title">{{ 'Бизнес план' if 'business' in show else 'Проект' }}</div><div class="doc-subtitle">{{ title }}</div></div></div>
+    {% if show %}{{ html }}{% else %}<p>Няма отметнати раздели.</p>{% endif %}
+    <div class="doc-notes"><p>Модел: {{ site.assumed|join('; ') }}.</p></div>
+    </td></tr></tbody>
+</table></div>
+</body>
+</html>
