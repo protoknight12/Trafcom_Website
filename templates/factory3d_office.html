@@ -114,7 +114,12 @@ const M = SITE.module, geo = new THREE.BoxGeometry(M.l, 0.04, M.w), MODULES = SI
     o.castShadow = o.receiveShadow = true; o.userData = { slope: m.roof, shade: [] }; scene.add(o); return o;
 });
 const BLOCKERS = MODULES.map(o => { const b = new THREE.Mesh(geo, cellMat); b.position.copy(o.position); b.quaternion.copy(o.quaternion); b.userData.shade = 'panels'; return b; });      // the modules as casters for each other (not drawn)
-let CASTERS = [], TERRAIN = null, SHADE = null;
+const VEILS = SITE.veils.filter(([, , , , , , stop]) => stop >= 0.3).map(([x, z, foot, top, r0, r1], i) => {      // the mast and the trees as the expected production counts them: plain bodies (not drawn)
+    const o = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, top - foot, 10), cellMat); o.position.set(x, (foot + top) / 2, z); o.userData.shade = i < SITE.veils.length - SITE.trees ? 'mast' : 'tree'; return o; });
+const LEAVES = new Set();                // the trees' materials: a little light of their own by day, or the pictures go black under a low sun
+let GRASS = null, YARD = null;           // the grass of the model on the plot around it, once both are here
+const lawn = () => { if (GRASS && YARD) YARD.material = GRASS; };
+let CASTERS = [...VEILS], TERRAIN = null, SHADE = null;
 
 {   // name of the place
     const c = document.createElement('canvas'); c.width = 1024; c.height = 128; const g = c.getContext('2d');
@@ -131,18 +136,20 @@ function yard(height) {                    // the sloping plot, running into the
     const N = 90, R = [0, 8, 16, 24, 32, 38, 44, 50, 56, 60.5, 66], pos = [], uv = [], idx = [];
     R.forEach((r, i) => { for (let j = 0; j < N; j++) {
         const a = j / N * 2 * Math.PI, x = CX + r * Math.cos(a), z = CZ + r * Math.sin(a), f = Math.max(0, Math.min(1, (r - 32) / 28)), far = CX + 61 * Math.cos(a), faz = CZ + 61 * Math.sin(a);
-        pos.push(x, ground(x, z) * (1 - f) + (f ? height(far, faz) * f : 0) - (r > 61 ? 2 : 0), z); uv.push(x / 6, z / 6);
+        pos.push(x, ground(x, z) * (1 - f) + (f ? height(far, faz) * f : 0) - (r > 61 ? 2 : 0), z); uv.push(x / 2.5, z / 2.5);
         if (i) { const p = (i - 1) * N, q = i * N, k = (j + 1) % N; idx.push(p + j, p + k, q + j, q + j, p + k, q + k); }
     } });
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
     const map = new THREE.TextureLoader().load("{{ url_for('static', filename='hall3d/ground_color.jpg') }}"); map.wrapS = map.wrapT = THREE.RepeatWrapping; map.colorSpace = THREE.SRGBColorSpace;
-    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map, color: new THREE.Color(1.75, 1.6, 1.15), roughness: 1, side: THREE.DoubleSide })); m.receiveShadow = true; scene.add(m);
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map, color: new THREE.Color(1.75, 1.6, 1.15), roughness: 1, side: THREE.DoubleSide })); m.receiveShadow = true; scene.add(m); YARD = m; lawn();
 }
 const files = [
     loadGltf("{{ url_for('static', filename='hall3d/office/office.glb') }}").then(g => {
         g.scene.traverse(o => { if (!o.isMesh) return; o.castShadow = o.receiveShadow = true;
-            // the lattice mast is left out of the panels' numbers, like in solar_site.py; its shadow is drawn
-            const name = (o.name + ' ' + (o.parent ? o.parent.name : '')); if (/Мачта/.test(name)) return;
+            const name = (o.name + ' ' + (o.parent ? o.parent.name : ''));
+            if (o.material.name === 'Терен') { GRASS = o.material; GRASS.side = THREE.DoubleSide; lawn(); }
+            if (/Дърво/.test(name)) { LEAVES.add(o.material); o.material.emissive.set(0xffffff); o.material.emissiveMap = o.material.map; o.receiveShadow = false; o.material.alphaTest = 0.4; o.material.side = THREE.DoubleSide; }
+            if (/Мачта|Дърво|Двор/.test(name)) return;                  // drawn with their shadows; counted through VEILS
             o.userData.shade = /Комин/.test(name) ? 'chimney' : /Съсед/.test(name) ? 'block' : 'roof'; CASTERS.push(o); });
         scene.add(g.scene);
     }),
@@ -166,7 +173,7 @@ controls.addEventListener('start', () => { anim = null; });
 
 // ---- sun: the same API as the hall, with the office's own skyline ----
 let SUN = null, DAY = [], LIT = [], YEAR = null, sunDate = '', nowMode = true, playing = null;
-const CAUSE = { mountain: "{{ _('планината') }}", roof: "{{ _('покрив') }}", chimney: "{{ _('комина') }}", block: "{{ _('съседна сграда') }}", panels: "{{ _('други панели') }}" };
+const CAUSE = { mountain: "{{ _('планината') }}", roof: "{{ _('покрив') }}", chimney: "{{ _('комина') }}", block: "{{ _('съседна сграда') }}", panels: "{{ _('други панели') }}", mast: "{{ _('кулата') }}", tree: "{{ _('дърветата') }}" };
 const skyFree = () => LIT.some(([a, b]) => SUN.m >= a && SUN.m < b);
 function applySun() {
     if (!SUN) return;
@@ -179,6 +186,7 @@ function applySun() {
         SHADE = panelShade(MODULES, [...CASTERS, ...BLOCKERS], v, { l: M.l, w: M.w, blocked: TERRAIN && TERRAIN.userData.blocked, behind: !TERRAIN && !skyFree(), slopes: SITE.roofs.length });
     }
     const free = SHADE && SHADE.sunny;
+    LEAVES.forEach(m => { m.emissiveIntensity = up ? 0.35 : 0.03; });
     sun.intensity = up && (free || TERRAIN) ? 0.6 + 2.6 * Math.min(1, k * 1.6) : 0; hemi.intensity = up ? 0.25 + 0.3 * k : 0.12;
     scene.traverse(o => [].concat(o.material || []).forEach(m => { if ('envMapIntensity' in m) m.envMapIntensity = up ? 0.2 + 0.2 * Math.min(1, k * 2) : 0.1; }));
     scene.background.copy(SKY).multiplyScalar(up ? 0.35 + 0.65 * Math.min(1, k * 3) : 0.3); scene.fog.color.copy(scene.background);

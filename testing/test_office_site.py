@@ -9,6 +9,8 @@ from datetime import datetime
 os.environ['SECRET_KEY'] = 'test-secret-key-not-for-production'
 os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'office.db').replace('\\', '/')
 
+import numpy as np
+
 import fusionsolar
 import smartlogger
 import solar_site
@@ -296,4 +298,18 @@ def test_everything_is_logged_and_shown_apart_from_the_factory():
 
 
 def test_size():
-    assert os.path.getsize(os.path.join(OFFICE, 'office.glb')) < 500_000
+    assert os.path.getsize(os.path.join(OFFICE, 'office.glb')) < 3_000_000
+
+
+def test_mast_and_trees_shade():
+    """The lattice mast and the trees across the street take a part of the light, only on the side away from the sun."""
+    site = solar_site.Site(os.path.join(OFFICE, 'site.json'))
+    bare = solar_site.Site(os.path.join(OFFICE, 'site.json'))
+    bare.veils = [v[:6] + [0] for v in bare.veils]
+    loss = lambda azimuth, altitude: bare.light(azimuth, altitude) - site.light(azimuth, altitude)
+    x, z = site.data['mast'][:2]
+    m = next(q['c'] for q in site.modules if q['group'] == 'B5')
+    behind = (np.degrees(np.arctan2(z - m[2], x - m[0])) + site.az) % 360                           # the sun behind the mast, seen from this module
+    assert 0.3 < loss(behind, 30).max() < 0.7 and (loss(behind, 30) > 0.05).sum() < 25              # a narrow stripe, not solid
+    assert loss(290, 9).max() > 0.5 and loss(290, 40).max() < 0.01                                  # the pine: only the low evening sun
+    assert loss(180, 23).max() == 0 or loss(180, 23).sum() < 3

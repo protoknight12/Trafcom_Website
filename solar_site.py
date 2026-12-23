@@ -1,6 +1,7 @@
 """
 A second place with solar panels: the office (static/hall3d/office/site.json). Flask-free. The light and the module physics are solar.py's; only
-the geometry is the site's own: roofs of any shape and direction, modules in fields, shade from its own roofs and chimneys. The hall is not touched.
+the geometry is the site's own: roofs of any shape and direction, modules in fields, shade from its own roofs and chimneys, the lattice mast and the trees across
+the street. The hall is not touched.
 
 Everything the pages draw (corners of the roofs, module centres) is computed here once, so that the 3D map, the roof plan and the expected
 production cannot disagree. Metres: X towards the azimuth `az`, Y up, Z towards az + 90 (the hall's convention).
@@ -15,6 +16,8 @@ import solar
 
 CELL = 0.2                               # metres of the height map the shadows are looked up in
 LIFT = 0.12                              # modules above the tiles
+MAST = 0.23, 0.55                        # half-width of the lattice mast, part of the light it stops
+TREES = {'fir': 0.85, 'pine': 0.75, 'leafy': 0.5, 'bare': 0.2}               # part of the light a crown stops (leafy: mean of the year)
 
 
 def inside(poly, x, z):
@@ -105,10 +108,15 @@ class Site:
             foot = max(height(r['id'], x, z) for r in d['roofs'] if not r.get('rack') and inside(r['poly'], np.array(x), np.array(z)))
             self.chimneys.append([x, z, round(foot, 2), round(foot + h, 2)])
             self.top = np.where((abs(gx - x) < 0.3) & (abs(gz - z) < 0.3), foot + h, self.top)
+        # what lets a part of the light through: [x, z, foot, top, radius at the foot, radius at the top, part stopped]
+        x, z, head = d['mast']
+        self.veils = [[x, z, 0, head - 1, MAST[0], MAST[0], MAST[1]], [x, z, head - 1, head, 0.6, 0.6, 0.3]]
+        self.veils += [[x, z - 0.55, y - r, y + r, r, r, 0.8] for y, r in ((head - 3.5, 0.6), (head - 5.5, 0.45))]           # the two dishes
+        self.veils += [[x, z, top * 0.25, top, r, 0.1 * r, TREES[kind]] for x, z, top, r, kind in d['trees']]
 
     @lru_cache(maxsize=8000)
     def light(self, azimuth, altitude):
-        """Part of every module (0..1) not shaded by the site's own roofs and chimneys. The mountain is not checked here."""
+        """Part of every module (0..1) not shaded by the site's own roofs, chimneys, mast and trees. The mountain is not checked here."""
         v = solar.sun_vector(azimuth, altitude, self.az)
         flat = math.hypot(v[0], v[2])
         if flat < 1e-6:
@@ -122,7 +130,14 @@ class Site:
         ok = (i >= 0) & (k >= 0) & (i < self.top.shape[0]) & (k < self.top.shape[1])
         roof = np.where(ok, self.top[np.where(ok, i, 0), np.where(ok, k, 0)], -np.inf)
         free = ~(roof > self.points[:, 1:2] + step * up + 0.03).any(axis=1)
-        return free.reshape(-1, 5).mean(axis=1)
+        x, z, foot, top, r0, r1, stop = np.array(self.veils).T
+        ex, ez = x - self.points[:, :1], z - self.points[:, 2:]
+        ahead, aside = (ex * v[0] + ez * v[2]) / flat, abs(ex * v[2] - ez * v[0]) / flat
+        y = self.points[:, 1:2] + ahead * up                                     # height of the ray where it passes the axis
+        r = r0 + (r1 - r0) * np.clip((y - foot) / (top - foot), 0, 1)
+        edge = np.clip((r + 0.25 - aside) / 0.5, 0, np.minimum(1, r * 4))       # blurred by half a module, so that a narrow mast is not missed between two points
+        through = 1 - stop * np.where((ahead > 0) & (y > foot) & (y < top), edge, 0)
+        return (free * through.prod(axis=1)).reshape(-1, 5).mean(axis=1)
 
     def power(self, sun, day_of_year, cloud, air_temp, open_=1.0):
         """Expected DC watts per string, {(0, string): W} (0 = the one inverter; string 0 = not assigned)."""
@@ -141,4 +156,4 @@ class Site:
                 'roofs': [{'id': r['id'], 'name': r['name'], 'down': r['down'], 'tilt': r['tilt'], 'corners': self.corners[r['id']], 'normal': n,
                            'kind': 'rack' if r.get('rack') else 'open' if r.get('open') else 'house'}
                           for r, n in zip(d['roofs'], self.normals)],
-                'chimneys': self.chimneys, 'modules': self.modules}
+                'chimneys': self.chimneys, 'modules': self.modules, 'veils': self.veils, 'trees': len(d['trees'])}

@@ -2957,3 +2957,10 @@ msgstr "Geplante Module (grün)"
 msgid "Бъдещ соларен панел"
 msgstr "Geplantes Solarmodul"
 
+#: templates/factory3d_office.html
+msgid "кулата"
+msgstr "Mast"
+
+#: templates/factory3d_office.html
+msgid "дърветата"
+msgstr "Bäume"

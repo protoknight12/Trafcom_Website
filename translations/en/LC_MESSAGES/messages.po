@@ -2916,3 +2916,10 @@ msgstr "Planned panels (green)"
 msgid "Бъдещ соларен панел"
 msgstr "Planned solar panel"
 
+#: templates/factory3d_office.html
+msgid "кулата"
+msgstr "the tower"
+
+#: templates/factory3d_office.html
+msgid "дърветата"
+msgstr "the trees"
