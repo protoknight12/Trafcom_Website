@@ -10,8 +10,9 @@ os.environ['SECRET_KEY'] = 'test-secret-key-not-for-production'
 os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'office.db').replace('\\', '/')
 
 import fusionsolar
+import smartlogger
 import solar_site
-from app import OfficeSolarAlarm, OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_history_tick, _office_log_sections, _office_months, \
+from app import OfficeSolarAlarm, OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_history_tick, _office_live, _office_live_tick, _office_log_sections, _office_months, \
     _office_solar_tick, _office_wait, _horizon, _sun_lit_periods, app, db
 
 OFFICE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d', 'office')
@@ -111,6 +112,51 @@ def test_live_reading(monkeypatch):
     assert now['strings'] == [{'n': 1, 'u': 705.1, 'i': 0.5}, {'n': 6, 'u': 601.0, 'i': 0}] and len(answers[0].get_json()['curve']) == 2
     assert answers[1].status_code != 200                                                            # not for customers
     assert fusionsolar.reading({}, {}, {})['load'] is None                                          # the night: nothing reported
+
+
+def test_direct_reading(monkeypatch):
+    """The registers are the ones the SmartLogger gave on 2026-12-23."""
+    blocks = {
+        'plant': [0, 2429], 'plant_kwh': [31, 43671, 0, 192], 'inverter_link': [0xB001], 'meter_link': [0xB001],
+        'inverter': [7165, 10, 7165, 9, 4925, 11, 4925, 4, 6167, 8, 6167, 0, 4203, 4176, 4176, 2428, 2442, 2387, 36, 34, 37, 4997, 999, 9746, 271, 512, 0, 14840, 0, 2429,
+                     0, 0, 0, 2492, 27435, 52379, 0, 204, 0, 1928, 0, 33418, 47, 64676, 316, 43503, 7893, 7222, 2770, 61806, 3675, 61712, 3136, 1, 3136, 0, 0, 6, 1, 760],
+        'meter': [0, 24200, 0, 23650, 0, 24310, 0, 41439, 0, 41529, 0, 42010, 0, 88, 0, 93, 0, 80, 0, 5938, 0, 361, 44, 26394, 998, 6, 18921, 0, 6303],
+        'meter_kwh': [0, 2030, 0, 2132, 0, 1774, 0, 0, 444, 1800, 0, 0, 62, 58146, 0, 0, 3, 29490, 0, 0, 17, 46158, 0, 0, 447, 31292, 0, 0, 45, 11987]}
+    assert all(len(blocks[k]) == n for k, (_, _, n) in smartlogger.BLOCKS.items())
+    d = smartlogger.decode(blocks)
+    assert (d['power'], d['load'], d['day'], d['month'], d['total'], d['used'], d['temperature']) == (2.429, 5.938, 19.28, 334.18, 207528.79, 293258.84, 27.1)
+    assert d['strings'][0] == {'n': 1, 'u': 716.5, 'i': 1.0} and d['strings'][6] == {'n': 7, 'u': 313.6, 'i': 0.1} and len(d['strings']) == 8
+    assert d['raw']['meter']['active_power_b'] == -2132 and d['raw']['meter']['reverse_reactive_cap'] == 29611.07 and d['raw']['inverter']['ab_u'] == 420.3
+    night = smartlogger.decode({**blocks, 'inverter_link': [0xB000], 'plant': [0, 0], 'meter_link': [0xB000]})
+    assert (night['power'], night['day'], night['total'], night['load'], night['strings']) == (0, 19.2, None, None, [])
+    assert smartlogger._number([0xFFFF, 0xFFFE], 5, 5, 2) == -2 and smartlogger._number([0x7FFF], 5, 5) is None
+
+    class Cloud:
+        def read(self):
+            if self.down:
+                raise fusionsolar.Error(407, 'too often')
+            return fusionsolar.reading({'day_power': 1}, {'active_power': 9.9, 'mppt_1_cap': 5.5}, {})
+    cloud, stored = Cloud(), lambda: json.loads(OfficeSolarReading.query.order_by(OfficeSolarReading.id.desc()).first().data_json)
+    monkeypatch.setattr(smartlogger, 'read', lambda host: d)
+    try:
+        with app.app_context():
+            db.create_all()
+            _office_live_tick('logger')
+            cloud.down = False
+            _office_solar_tick(cloud)
+            assert (stored()['power'], stored()['raw']['inverter']['mppt_1_cap']) == (2.429, 5.5)              # both, the direct one on top
+            cloud.down = True
+            _office_solar_tick(cloud)
+            assert stored()['total'] == 207528.79 and _office_wait['cloud'] > 0                                # the cloud refuses: the direct one alone
+            _office_live['ts'] -= 100
+            cloud.down = False
+            _office_solar_tick(cloud)
+            assert stored()['power'] == 9.9                                                                    # an old direct reading is not used
+            OfficeSolarReading.query.delete()
+            db.session.commit()
+    finally:
+        _office_live.clear()
+        _office_wait.clear()
 
 
 def test_strings_edits_and_expected_production():

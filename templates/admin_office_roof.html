@@ -164,7 +164,7 @@
         var none = S.strings.filter(function (s) { return !s; }).length;
         if (none) rows += '<tr><td><span class="or-dot" style="background:' + COLORS[0] + '"></span>Без стринг</td><td>–</td><td>' + none + '</td><td>' + num(none * S.module.watt / 1000, 2) + ' kWp</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>';
         $('orStrings').innerHTML = '<thead><tr><th>Стринг</th><th>Тракер</th><th>Панели</th><th>Мощност</th><th>Напрежение</th><th>Ток</th><th>Сега</th><th title="При верен брой панели стойността е близка за всички стрингове">На панел</th><th>Очаквано сега за тракера</th></tr></thead><tbody>' + rows + '</tbody>';
-        $('orAge').textContent = live && live.now ? 'Данни от FusionSolar отпреди ' + Math.round(live.age / 60) + ' мин. Напрежението на панел трябва да е близко за всички стрингове: ако един се отличава, броят му панели вероятно не е верен.' : 'Още няма данни от FusionSolar.';
+        $('orAge').textContent = live && live.now ? (live.direct ? 'Директно от SmartLogger.' : 'Данни от FusionSolar отпреди ' + Math.round(live.age / 60) + ' мин.') + ' Напрежението на панел трябва да е близко за всички стрингове: ако един се отличава, броят му панели вероятно не е верен.' : 'Още няма данни.';
     }
 
     // ---- editing ----

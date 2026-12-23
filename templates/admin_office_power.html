@@ -108,12 +108,12 @@
     function live() {
         return fetch("{{ url_for('api_office_solar') }}").then(function (r) { return r.json(); }).then(function (d) {
             var n = d.now, raw = n && n.raw || {}, inv = raw.inverter || {};
-            if (!n) { $('opOld').textContent = 'Още няма данни от FusionSolar.'; return; }
+            if (!n) { $('opOld').textContent = 'Още няма данни.'; return; }
             tiles($('opLive'), [['Продаваме сега', num(n.power, 2) + ' kW'], ['Продадено днес', num(n.day, 1) + ' kWh'], ['Приход днес', euro(n.day, SELL),'По продажната цена'], ['Продадено този месец', num(n.month, 0) + ' kWh'],
                 ['Продадено общо', num(n.total == null ? null : n.total / 1000, 1) + ' MWh'], ['Консумация на офиса сега', num(n.load, 2) + ' kW'],
                 ['Консумация общо', num(n.used == null ? null : n.used / 1000, 1) + ' MWh', 'Броячът на електромера'],
                 ['Инвертор', num(n.temperature, 1) + ' °C'], ['КПД на инвертора', num(inv.efficiency, 1) + ' %']]);
-            $('opOld').textContent = 'Данни от FusionSolar отпреди ' + Math.round(d.age / 60) + ' мин. Записват се на всеки 5 минути.';
+            $('opOld').textContent = (d.direct ? 'Директно от SmartLogger отпреди ' + d.age + ' сек.' : 'Данни от FusionSolar отпреди ' + Math.round(d.age / 60) + ' мин.') + ' Записват се на всеки 5 минути.';
             $('opOld').classList.toggle('late', d.age > 1200);
         }).catch(function () {});
     }
@@ -204,7 +204,7 @@
         view = {month: 'day', year: 'month', all: 'year'}[view]; open();
     };
     new ResizeObserver(draw).observe($('opChart'));
-    startPoll(live, 60000);
+    startPoll(live, 10000);
     startPoll(function () { if (!ChartZoom.busy()) EnergyPanel.mountAll(); return load(); }, 300000);
 })();
 </script>

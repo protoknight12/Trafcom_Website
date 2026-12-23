@@ -34,6 +34,7 @@ import fscut
 import hvac
 import solar
 import fusionsolar
+import smartlogger
 import solar_site
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
 from openpyxl import Workbook
@@ -25719,8 +25720,36 @@ OFFICE_SOLAR_PAUSE = 1800        # after a failed one (their call limit is not k
 _office_solar_started = False
 
 
+OFFICE_LIVE_INTERVAL = 10        # seconds between two direct readings of the SmartLogger (smartlogger.py)
+OFFICE_LIVE_FRESH = 60           # an older direct reading is not shown or stored any more, the cloud's is
+_office_live = {}                # the last direct reading: {ts, data}
+
+
+def _office_live_now():
+    return _office_live.get('data') if time.time() - _office_live.get('ts', 0) < OFFICE_LIVE_FRESH else None
+
+
+def _office_live_tick(host):
+    data = smartlogger.read(host)
+    _office_live.update(ts=int(time.time()), data=data)
+
+
 def _office_solar_tick(client):
-    db.session.add(OfficeSolarReading(ts=int(time.time()), data_json=json.dumps(client.read())))
+    """Stores what the cloud reports, with the direct reading over it - each of them alone when the other does not answer."""
+    live, data = _office_live_now(), {}
+    if not live or time.time() >= _office_wait.get('cloud', 0):
+        try:
+            data = client.read()
+        except (fusionsolar.Error, OSError):
+            if not live:
+                raise
+            _office_wait['cloud'] = time.time() + OFFICE_SOLAR_PAUSE
+            _poller_failed('office_solar_cloud')
+    if live:
+        raw = data.get('raw') or {}
+        data = {**data, **{k: v for k, v in live.items() if v is not None or k not in data},
+                'raw': {part: {**(raw.get(part) or {}), **live['raw'][part]} for part in live['raw']}}
+    db.session.add(OfficeSolarReading(ts=int(time.time()), data_json=json.dumps(data)))
     db.session.commit()
 
 
@@ -25781,10 +25810,11 @@ def _office_history_tick(client):
 
 
 def start_office_solar_poller():
-    """Stores a reading every OFFICE_SOLAR_INTERVAL; does nothing without FUSIONSOLAR_USER / FUSIONSOLAR_PASSWORD. Not part of /health:
-    a cloud that does not answer is not a fault of the site - the page shows how old its data are."""
+    """Stores a reading every OFFICE_SOLAR_INTERVAL; does nothing without FUSIONSOLAR_USER / FUSIONSOLAR_PASSWORD. With OFFICE_SMARTLOGGER_HOST
+    set the logger is also read directly every OFFICE_LIVE_INTERVAL, for the live values. Not part of /health: a cloud or a logger that does
+    not answer is not a fault of the site - the page shows how old its data are."""
     global _office_solar_started
-    user, password = os.environ.get('FUSIONSOLAR_USER'), os.environ.get('FUSIONSOLAR_PASSWORD')
+    user, password, host = (os.environ.get(k) for k in ('FUSIONSOLAR_USER', 'FUSIONSOLAR_PASSWORD', 'OFFICE_SMARTLOGGER_HOST'))
     if _office_solar_started or not user or not password:
         return
     _office_solar_started = True
@@ -25794,6 +25824,12 @@ def start_office_solar_poller():
         while True:
             time.sleep(OFFICE_SOLAR_INTERVAL if _poller_run_tick('office_solar', lambda: (_office_solar_tick(client), _office_history_tick(client))) else OFFICE_SOLAR_PAUSE)
 
+    def _live_loop():
+        while True:
+            time.sleep(OFFICE_LIVE_INTERVAL if _poller_run_tick('office_live', lambda: _office_live_tick(host)) else OFFICE_LIVE_FRESH)
+
+    if host:
+        threading.Thread(target=_live_loop, daemon=True, name='office-live-poller').start()
     threading.Thread(target=_loop, daemon=True, name='office-solar-poller').start()
 
 
@@ -25801,15 +25837,16 @@ def start_office_solar_poller():
 @role_required('admin')
 @limiter.exempt
 def api_office_solar():
-    """{now: the last reading or null, age: its age in seconds, curve: [[minute of today, kW]]} for the office page."""
-    last = OfficeSolarReading.query.order_by(OfficeSolarReading.ts.desc()).first()
-    if not last:
-        return jsonify({'now': None, 'age': None, 'curve': []})
+    """{now: the last reading or null, age: its age in seconds, direct: read from the SmartLogger itself, curve: [[minute of today, kW]]}."""
+    last, live = OfficeSolarReading.query.order_by(OfficeSolarReading.ts.desc()).first(), _office_live_now()
+    if not last and not live:
+        return jsonify({'now': None, 'age': None, 'direct': False, 'curve': []})
     midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     curve = [[t.hour * 60 + t.minute, json.loads(r.data_json)['power'] or 0] for r in
              OfficeSolarReading.query.filter(OfficeSolarReading.ts >= int(midnight.timestamp())).order_by(OfficeSolarReading.ts)
              for t in (datetime.fromtimestamp(r.ts),)]
-    return jsonify({'now': json.loads(last.data_json), 'age': int(time.time()) - last.ts, 'curve': curve})
+    now, ts = (live, _office_live['ts']) if live else (json.loads(last.data_json), last.ts)
+    return jsonify({'now': now, 'age': int(time.time()) - ts, 'direct': bool(live), 'curve': curve})
 
 
 # The office's own consumption page, apart from the factory's /admin/power. What the panels make is sold and the meter counts what the office

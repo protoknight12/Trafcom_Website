@@ -231,11 +231,11 @@ $('f3-sunplay').onclick = e => {           // 20 minutes a second from sunrise (
 loadSun(); setInterval(() => { if (nowMode && !document.hidden) loadSun(); }, 60000);
 
 {% if is_admin %}
-// ---- live data of the installation (FusionSolar, read by the server every 5 minutes) ----
+// ---- live data of the installation (read by the server: its SmartLogger every 10 s, else FusionSolar every 5 minutes) ----
 const num = (v, d) => v == null ? '–' : v.toLocaleString('bg-BG', { minimumFractionDigits: d, maximumFractionDigits: d });
 function showLive(d) {
     const box = $('f3-live'), n = d.now, tile = (label, value) => { const e = document.createElement('div'), s = document.createElement('small'), b = document.createElement('b'); s.textContent = label; b.textContent = value; e.append(s, b); box.append(e); };
-    if (!n) { box.textContent = 'Производство на живо: още няма данни от FusionSolar.'; return; }
+    if (!n) { box.textContent = 'Производство на живо: още няма данни.'; return; }
     box.replaceChildren();
     tile('Продаваме сега', num(n.power, 2) + ' kW'); tile('Продадено днес', num(n.day, 1) + ' kWh'); tile('Този месец', num(n.month, 0) + ' kWh'); tile('Общо', num(n.total == null ? null : n.total / 1000, 1) + ' MWh');
     tile('Консумация на офиса', num(n.load, 2) + ' kW');
@@ -245,10 +245,10 @@ function showLive(d) {
     g.fillStyle = 'rgba(128,128,128,.5)'; g.fillRect(0, h - 1, w, 1);
     const s = document.createElement('div'), line = t => { const e = document.createElement('span'); e.textContent = t; s.append(e); return e; }; s.className = 'str'; box.append(s);
     n.strings.filter(x => x.i > 0).forEach(x => line('PV' + x.n + ': ' + num(x.u, 0) + ' V · ' + num(x.i, 1) + ' A'));
-    const old = line('Данни отпреди ' + Math.round(d.age / 60) + ' мин. (FusionSolar)'); if (d.age > 1200) old.style.color = '#e0566a';
+    const old = line(d.direct ? 'Директно от SmartLogger отпреди ' + d.age + ' сек.' : 'Данни отпреди ' + Math.round(d.age / 60) + ' мин. (FusionSolar)'); if (d.age > 1200) old.style.color = '#e0566a';
 }
 const loadLive = () => fetch("{{ url_for('api_office_solar') }}").then(r => r.json()).then(showLive).catch(() => { });
-loadLive(); setInterval(() => { if (!document.hidden) loadLive(); }, 60000);
+loadLive(); setInterval(() => { if (!document.hidden) loadLive(); }, 10000);
 {% endif %}
 function resize() { const c = renderer.domElement, w = wrap.clientWidth, h = innerWidth <= 760 ? Math.round(innerHeight * 0.58) : wrap.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); drawYear(); }
 new ResizeObserver(resize).observe(wrap); resize();
