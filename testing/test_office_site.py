@@ -11,7 +11,8 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'of
 
 import fusionsolar
 import solar_site
-from app import OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_months, _office_solar_tick, _horizon, _sun_lit_periods, app, db
+from app import OfficeSolarAlarm, OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_history_tick, _office_months, \
+    _office_solar_tick, _office_wait, _horizon, _sun_lit_periods, app, db
 
 OFFICE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d', 'office')
 site = solar_site.Site(os.path.join(OFFICE, 'site.json'))
@@ -167,7 +168,7 @@ def test_daily_production_is_fetched_once_a_month_back():
         def month(self, ts):
             d = datetime.fromtimestamp(ts).date()
             asked.append(d.isoformat()[:7])
-            return {d.replace(day=k).isoformat(): 1.0 for k in range(1, d.day + 1)}
+            return {d.replace(day=k).isoformat(): {'PVYield': 1.0} for k in range(1, d.day + 1)}
     with app.app_context():
         db.create_all()
         OfficeSolarDay.query.delete()
@@ -175,9 +176,72 @@ def test_daily_production_is_fetched_once_a_month_back():
         for _ in range(4):
             _office_days_tick(Cloud())
         assert len(set(asked)) == 4 and asked == sorted(asked, reverse=True)
-        for _ in range(60):
+        for _ in range(100):
             _office_days_tick(Cloud())
-        assert len(asked) == len(set(asked)) and OfficeSolarDay.query.count() > 300
+        assert len(asked) == len(set(asked)) and asked[-1] == '2020-09' and OfficeSolarDay.query.count() > 300
+
+
+def test_everything_is_logged_and_shown_apart_from_the_factory():
+    class Cloud:
+        refused = True
+
+        def month(self, ts):
+            return {}
+
+        def hours(self, ts):
+            if self.refused:
+                raise fusionsolar.Error(fusionsolar.TOO_OFTEN, 'too often')
+            return [{'h': 12, 'PVYield': 20.5, 'power_profit': 2.0}]
+
+        def alarms(self, since, until):
+            return [{'raiseTime': int(since * 1000), 'alarmId': 5, 'causeId': 1, 'alarmName': 'Low insulation', 'lev': 2}]
+
+    def row(power, load, made, used):
+        return json.dumps(fusionsolar.reading({'day_power': 9.5}, {'active_power': power, 'total_cap': made, 'a_u': 240.0, 'pv1_u': 700.0, 'pv1_i': 2.5, 'efficiency': None},
+                                              {'active_power': -load * 1000, 'reverse_active_cap': used, 'active_power_a': -900.0}))
+    noon = int(datetime(2026, 12, 21, 12).timestamp())
+    with app.app_context():
+        db.create_all()
+        for table in (OfficeSolarDay, OfficeSolarReading, OfficeSolarAlarm):
+            table.query.delete()
+        _office_months.clear()
+        _office_wait.clear()
+        db.session.add_all([User(username='meterman', password='x', role='admin'), User(username='passer', password='x', role='regular_user'),
+                            OfficeSolarDay(date='2026-12-21', kwh=20.5, data_json='{"buyPower": 150.0, "power_profit": 2.07}'),
+                            OfficeSolarDay(date='2026-06-16', kwh=192.9, data_json='{"buyPower": 41.87, "power_profit": 19.53}', hours_json='[]')])
+        for k, (made, used) in enumerate(((100.0, 500.0), (100.5, 501.0), (None, None), (101.5, 503.0))):       # the third: no counters, no loss
+            db.session.add(OfficeSolarReading(ts=noon + 300 * k, data_json=row(6.0 if made else None, 12.0, made, used) if made else json.dumps(
+                {'power': None, 'load': None, 'total': None, 'temperature': None, 'strings': []})))
+        db.session.commit()
+        cloud = Cloud()
+        _office_history_tick(cloud)                                                              # a refused log does not stop the others
+        assert db.session.get(OfficeSolarDay, '2026-12-21').hours_json is None and _office_wait['hours'] > 0 and OfficeSolarAlarm.query.count() == 1
+        cloud.refused, _office_wait['hours'] = False, 0
+        _office_history_tick(cloud)
+        assert '20.5' in db.session.get(OfficeSolarDay, '2026-12-21').hours_json and OfficeSolarAlarm.query.count() == 1
+        boss, guest = (User.query.filter_by(username=n).one().id for n in ('meterman', 'passer'))
+    browser, other = app.test_client(), app.test_client()
+    for b, uid in ((browser, boss), (other, guest)):
+        with b.session_transaction() as s:
+            s['_user_id'], s['_fresh'] = str(uid), True
+    for url in ('/admin/office-power', '/admin/office-power/history', '/admin/device-log?kind=office'):
+        assert browser.get(url).status_code == 200 and other.get(url).status_code != 200, url
+    points = lambda q: {p['label']: p for p in browser.get('/admin/office-power/history?' + q).get_json()['points']}
+    assert points('view=month&date=2026-12-05')['21'] == {'label': '21', 'made': 20.5, 'used': 150.0}
+    assert points('view=year&date=2026-12-05')['06']['used'] == 41.87 and points('view=all')['2026']['made'] >= 213.4
+    assert points('view=day&date=2026-12-21')['12'] == {'label': '12', 'made': 20.5, 'used': 3.0}
+    assert browser.get('/admin/office-power/history?view=week').status_code == browser.get('/admin/office-power/history?date=x').status_code == 400
+
+    report = lambda part: browser.get(f'/admin/energy-report?key=office:{part}&period=custom&from=2026-12-21&to=2026-12-21').get_json()
+    assert report('solar')['cards'][0]['kwh'] == 1.5 and report('strings')['series']['i1'][0][1] == 2.5
+    use = report('use')
+    assert (use['cards'][0]['kwh'], use['cards'][0]['cost']) == (3.0, None) and use['series']['p_a'][0][1] == 900 and use['series']['power'][0][1] == 12000
+    browser.post('/admin/office-power/prices', data={'day': '0,20', 'night': '0,10'})
+    assert round(report('use')['cards'][0]['cost'], 3) == 0.6
+    assert browser.get('/admin/energy-report?key=office:x').status_code == 404
+    log = browser.get('/admin/device-log?kind=office').get_data(as_text=True)
+    assert 'Low insulation' in log and '700.0 V' in log and '150.0 kWh' in log
+    assert 'office' not in browser.get('/admin/power/data').get_data(as_text=True)                  # the factory's page knows nothing of it
 
 
 def test_size():

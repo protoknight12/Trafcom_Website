@@ -3103,6 +3103,16 @@ class OfficeSolarDay(db.Model):
     """What the office's panels really made on a finished day, from FusionSolar's own daily report (_office_days_tick())."""
     date = db.Column(db.String(10), primary_key=True)
     kwh = db.Column(db.Float, nullable=False)
+    data_json = db.Column(db.Text)       # the whole report (fusionsolar.Client.month()); NULL = stored before it was kept, asked for again
+    hours_json = db.Column(db.Text)      # fusionsolar.Client.hours() of the day; NULL = not asked for yet
+
+
+class OfficeSolarAlarm(db.Model):
+    """An alarm of the office's installation. FusionSolar lists only the active ones: `seen` (unix s) = the last time it was still listed."""
+    key = db.Column(db.String(120), primary_key=True)
+    ts = db.Column(db.Integer, nullable=False, index=True)       # raised, unix s
+    seen = db.Column(db.Integer, nullable=False)
+    data_json = db.Column(db.Text, nullable=False)
 
 
 class WeatherHour(db.Model):
@@ -25714,23 +25724,60 @@ def _office_solar_tick(client):
     db.session.commit()
 
 
+OFFICE_SOLAR_FIRST = date(2020, 9, 5)      # the plant's connection to the grid, as entered in FusionSolar
+OFFICE_ALARM_ACTIVE = 7500       # seconds after it was last listed (asked for once an hour) that an alarm still counts as active
 _office_months = {}              # 'YYYY-MM' -> the day it was last asked for
+_office_wait = {}                # name of a history tick -> the time.time() before which it is not run
 
 
 def _office_days_tick(client):
-    """One month of daily production a call, the newest first, back to the first day of weather.json; a complete month is not asked for again."""
-    today, first = date.today(), date.fromisoformat(_solar_history()['first'])
-    end = today - timedelta(days=1)
-    while end >= first:
-        start, month = max(first, end.replace(day=1)), end.isoformat()[:7]
-        have = OfficeSolarDay.query.filter(OfficeSolarDay.date >= start.isoformat(), OfficeSolarDay.date <= end.isoformat()).count()
-        if have < (end - start).days + 1 and _office_months.get(month) != today:
+    """One month of daily reports a call, the newest first; a complete month is not asked for again, an old incomplete one once per process."""
+    today, last = date.today(), (datetime.now() - timedelta(hours=3)).date() - timedelta(days=1)      # FusionSolar finishes a day's report after midnight
+    have, end = Counter(d[:7] for (d,) in db.session.query(OfficeSolarDay.date).filter(OfficeSolarDay.data_json.isnot(None))), last
+    while end >= OFFICE_SOLAR_FIRST:
+        month = end.isoformat()[:7]
+        asked = _office_months.get(month)
+        if have[month] < end.day and (asked is None or (asked != today and (last - end).days < 40)):
             _office_months[month] = today
-            for d, kwh in client.month(datetime.combine(end, datetime.min.time()).timestamp() + 43200).items():
-                db.session.merge(OfficeSolarDay(date=d, kwh=kwh))
+            for d, report in client.month(datetime.combine(end, datetime.min.time()).timestamp() + 43200).items():
+                if d <= last.isoformat():
+                    db.session.merge(OfficeSolarDay(date=d, kwh=report['PVYield'], data_json=json.dumps(report)))
             db.session.commit()
             return
         end = end.replace(day=1) - timedelta(days=1)
+
+
+def _office_hours_tick(client):
+    """The hours of one stored day a call, the newest day first."""
+    day = OfficeSolarDay.query.filter(OfficeSolarDay.hours_json.is_(None)).order_by(OfficeSolarDay.date.desc()).first()
+    if day:
+        day.hours_json = json.dumps(client.hours(datetime.fromisoformat(day.date).timestamp() + 43200))
+        db.session.commit()
+
+
+def _office_alarms_tick(client):
+    now = int(time.time())
+    _office_wait['alarms'] = now + 3600
+    for a in client.alarms(now - 90 * 86400, now):
+        raised = int((a.get('raiseTime') or now * 1000) / 1000)
+        db.session.merge(OfficeSolarAlarm(key=f"{raised}-{a.get('alarmId')}-{a.get('causeId')}", ts=raised, seen=now, data_json=json.dumps(a)))
+    db.session.commit()
+
+
+def _office_history_tick(client):
+    """The logs beside the readings. Huawei allows only some of these calls a day, so a refused one waits an hour - it never stops the readings."""
+    for name, tick in (('days', _office_days_tick), ('hours', _office_hours_tick), ('alarms', _office_alarms_tick)):
+        if time.time() < _office_wait.get(name, 0):
+            continue
+        try:
+            tick(client)
+        except (fusionsolar.Error, OSError) as e:
+            db.session.rollback()
+            _office_wait[name] = time.time() + 3600
+            if name == 'days':
+                _office_months.clear()              # the refused month has to be asked for again
+            if getattr(e, 'code', None) != fusionsolar.TOO_OFTEN:
+                _poller_failed('office_solar_' + name)
 
 
 def start_office_solar_poller():
@@ -25745,7 +25792,7 @@ def start_office_solar_poller():
 
     def _loop():
         while True:
-            time.sleep(OFFICE_SOLAR_INTERVAL if _poller_run_tick('office_solar', lambda: (_office_solar_tick(client), _office_days_tick(client))) else OFFICE_SOLAR_PAUSE)
+            time.sleep(OFFICE_SOLAR_INTERVAL if _poller_run_tick('office_solar', lambda: (_office_solar_tick(client), _office_history_tick(client))) else OFFICE_SOLAR_PAUSE)
 
     threading.Thread(target=_loop, daemon=True, name='office-solar-poller').start()
 
@@ -25763,6 +25810,148 @@ def api_office_solar():
              OfficeSolarReading.query.filter(OfficeSolarReading.ts >= int(midnight.timestamp())).order_by(OfficeSolarReading.ts)
              for t in (datetime.fromtimestamp(r.ts),)]
     return jsonify({'now': json.loads(last.data_json), 'age': int(time.time()) - last.ts, 'curve': curve})
+
+
+# The office's own consumption page, apart from the factory's /admin/power. What the panels make is sold and the meter counts what the office
+# uses (see fusionsolar.reading()): two separate numbers everywhere, never added or subtracted.
+OFFICE_PRICE_KEY = 'settings.office_price_'      # + day / night: EUR per kWh that the office pays
+
+
+def _office_tariff():
+    """The cfg for _heatpump_tariff(): the office's own prices; the night hours are the ones of the heat pump page."""
+    def price(name):
+        try:
+            return float(get_text(OFFICE_PRICE_KEY + name, ''))
+        except ValueError:
+            return 0.0
+    return {**_heatpump_cost_cfg(), 'price_day': price('day'), 'price_night': price('night')}
+
+
+def _office_rows(since, until):
+    """[(ts, fusionsolar.reading())]. ponytail: parses every row of the window, 288 a day - a year takes seconds; store hourly sums if that hurts."""
+    return [(ts, json.loads(data)) for ts, data in db.session.query(OfficeSolarReading.ts, OfficeSolarReading.data_json).filter(
+        OfficeSolarReading.ts >= since, OfficeSolarReading.ts <= until).order_by(OfficeSolarReading.ts)]
+
+
+def _office_steps(rows, counter, power):
+    """[(ts, kWh since the reading before it)] from the device's counter, or from its power where the counter was not stored."""
+    out, prev = [], None
+    for ts, d in rows:
+        now = (ts, d.get(counter), d.get(power))
+        if not now[1] and now[2] is None:
+            continue
+        if prev:
+            if prev[1] and now[1] and now[1] >= prev[1]:
+                out.append((ts, now[1] - prev[1]))
+            elif None not in (prev[2], now[2]) and ts - prev[0] <= 1200:
+                out.append((ts, (prev[2] + now[2]) / 2 * (ts - prev[0]) / 3600))
+        prev = now
+    return out
+
+
+def _office_report(part, since, until):
+    """energy-report of the office: 'solar' = the inverter, 'use' = the meter, 'strings' = the PV inputs."""
+    if part not in ('solar', 'use', 'strings'):
+        abort(404)
+    rows, series, cards, notes, cfg = _office_rows(since, until), {}, [], [], _office_tariff()
+    watts = lambda kw: None if kw is None else round(kw * 1000)
+    for ts, d in rows[::max(1, len(rows) // 600)]:
+        raw = d.get('raw') or {}
+        inv, meter = raw.get('inverter') or {}, raw.get('meter') or {}
+        if part == 'solar':
+            _energy_point(series, ts, power=watts(d['power']), pv=watts(inv.get('mppt_power')), temp=d['temperature'], pf=inv.get('power_factor'),
+                          freq=inv.get('elec_freq'), phases=[{'voltage': inv.get(x + '_u'), 'current': inv.get(x + '_i')} for x in 'abc'])
+            series.setdefault('eff', []).append([ts, inv.get('efficiency')])
+        elif part == 'use':
+            minus = lambda k: None if meter.get(k) is None else -meter[k]               # the meter reports the use with a minus
+            _energy_point(series, ts, power=watts(d['load']), aprt=watts(meter.get('total_apparent_power')), react=minus('reactive_power'),
+                          pf=None if meter.get('power_factor') is None else abs(meter['power_factor']),
+                          phases=[{'voltage': meter.get(x + '_u'), 'current': meter.get(x + '_i'), 'power': minus('active_power_' + x)} for x in 'abc'])
+        else:
+            strings = {s['n']: s for s in d['strings']}
+            for n in range(1, 9):
+                for k in 'ui':
+                    series.setdefault(f'{k}{n}', []).append([ts, strings[n][k] if n in strings else None])
+    if part == 'solar':
+        cards.append({'label': 'Произведено и продадено', 'tip': 'По брояча на инвертора.', 'cost': None, 'kwh': sum(e for _, e in _office_steps(rows, 'total', 'power'))})
+    elif part == 'use':
+        steps, priced = _office_steps(rows, 'used', 'load'), cfg['price_day'] or cfg['price_night']
+        cards.append({'label': 'Консумация на офиса', 'tip': 'По електромера на офиса и цените за офиса от тази страница.', 'kwh': sum(e for _, e in steps),
+                      'cost': sum(e * _heatpump_tariff(ts, cfg) for ts, e in steps) if priced else None})
+        if not priced:
+            notes.append('Цената на тока за офиса не е зададена, затова се показват само kWh.')
+    first = db.session.query(db.func.min(OfficeSolarReading.ts)).scalar()
+    if first and first > since + 3600:
+        notes.append(f'Записът през 5 минути започва на {datetime.fromtimestamp(first):%d.%m.%Y}; по-старите дни са в „История“.')
+    return jsonify(series=series, since=since, until=until, priced=True, cost=None, cards=cards, notice=' '.join([*notes, *_cost_notice().values()]))
+
+
+@app.route('/admin/office-power')
+@role_required('admin')
+def admin_office_power():
+    alarms = [_office_alarm_row(a) for a in OfficeSolarAlarm.query.order_by(OfficeSolarAlarm.ts.desc()).limit(20)]
+    return render_template('admin_office_power.html', inverter=_office().data['inverter'], tariff=_office_tariff(), alarms=alarms, alarm_head=OFFICE_ALARM_HEAD,
+                           active_page='admin_office_power')
+
+
+@app.route('/admin/office-power/prices', methods=['POST'])
+@role_required('admin')
+def admin_office_power_prices():
+    try:
+        prices = {k: float((request.form.get(k) or '0').replace(',', '.')) for k in ('day', 'night')}
+    except ValueError:
+        prices = {'day': -1}
+    if not all(0 <= p <= 10 for p in prices.values()):
+        flash('Цените трябва да са числа от 0 до 10.', 'error')
+        return redirect(url_for('admin_office_power'))
+    for k, p in prices.items():
+        _heatpump_save_setting(OFFICE_PRICE_KEY + k, str(p))
+    db.session.commit()
+    log_action(f"Офис: цена на тока ден {prices['day']} / нощ {prices['night']}")
+    flash('Цените за офиса са запазени.', 'success')
+    return redirect(url_for('admin_office_power'))
+
+
+@app.route('/admin/office-power/history')
+@limiter.exempt
+@role_required('admin')
+def admin_office_power_history():
+    """{points: [{label, made, used}], first: ISO date} for ?view=day|month|year|all & date=: the hours of a day, the days of a month,
+    the months of a year or all years; None = no data. Finished days are FusionSolar's own reports, today comes from the readings."""
+    view, now = request.args.get('view', 'month'), datetime.now()
+    try:
+        day = date.fromisoformat(request.args.get('date') or now.date().isoformat())
+    except ValueError:
+        return jsonify(error='Невалидна дата.'), 400
+    labels = {'day': range(24), 'month': range(1, calendar.monthrange(day.year, day.month)[1] + 1), 'year': range(1, 13), 'all': ()}
+    if view not in labels:
+        return jsonify(error='Невалиден изглед.'), 400
+    points = {f'{n:02d}': {'made': None, 'used': None} for n in labels[view]}
+
+    def add(label, **values):
+        p = points.setdefault(label, {'made': None, 'used': None})
+        for k, v in values.items():
+            if v is not None:
+                p[k] = (p[k] or 0) + v
+    if view == 'day':
+        start, stored = datetime(day.year, day.month, day.day).timestamp(), db.session.get(OfficeSolarDay, day.isoformat())
+        rows, hours = _office_rows(start, start + 86399), json.loads(stored.hours_json or '[]') if stored else []
+        for h in hours:
+            add(f"{h['h']:02d}", made=h.get('PVYield'))
+        for ts, e in [] if hours else _office_steps(rows, 'total', 'power'):
+            add(f'{datetime.fromtimestamp(ts):%H}', made=e)
+        for ts, e in _office_steps(rows, 'used', 'load'):
+            add(f'{datetime.fromtimestamp(ts):%H}', used=e)
+    else:
+        cut, today = {'month': (7, 8, 10), 'year': (4, 5, 7), 'all': (0, 0, 4)}[view], now.date().isoformat()        # length of the common part, the label
+        prefix = day.isoformat()[:cut[0]]
+        for r in OfficeSolarDay.query.filter(OfficeSolarDay.date.startswith(prefix)).order_by(OfficeSolarDay.date):
+            add(r.date[cut[1]:cut[2]], made=r.kwh, used=json.loads(r.data_json or '{}').get('buyPower'))
+        rows = _office_rows(datetime(now.year, now.month, now.day).timestamp(), now.timestamp()) if today.startswith(prefix) else []
+        if rows:
+            add(today[cut[1]:cut[2]], made=rows[-1][1]['day'], used=sum(e for _, e in _office_steps(rows, 'used', 'load')))
+    first = db.session.query(db.func.min(OfficeSolarDay.date)).scalar()
+    return jsonify(points=[{'label': k, **{n: None if v is None else round(v, 2) for n, v in p.items()}} for k, p in points.items()], first=first)
 
 
 # ----- HELIOTHERM ТЕРМОПОМПА (RS-232 -> Ethernet) -----
@@ -26421,6 +26610,8 @@ def admin_energy_report():
     key = request.args.get('key', '')
     if key == 'server-health':
         return _server_health_report(since, until)
+    if key.startswith('office:'):
+        return _office_report(key[7:], since, until)
     if key.startswith('sensor:'):
         return _sensor_report(key[7:], since, until)
     if key.startswith('battery:'):
@@ -26528,10 +26719,53 @@ def _modbus_log_sections(d, limit):
     return [_shelly_log_section(d.name, f'{d.host}:{d.port}', limit)]
 
 
+# Every value FusionSolar reports for the office's two devices: (key, label, unit)
+_OFFICE_AC_FIELDS = [(f'{p}_{k}', f'{n} {p.upper()}', u) for k, n, u in (('u', 'Напрежение', ' V'), ('i', 'Ток', ' A')) for p in 'abc'] \
+    + [(f'{p}_u', f'Напрежение {p.upper()}', ' V') for p in ('ab', 'bc', 'ca')]
+OFFICE_INVERTER_FIELDS = [
+    ('active_power', 'Мощност', ' kW'), ('mppt_power', 'DC мощност', ' kW'), ('efficiency', 'КПД', ' %'), ('day_cap', 'Днес', ' kWh'),
+    ('total_cap', 'Общо (брояч)', ' kWh'), ('temperature', 'Температура', ' °C'), ('power_factor', 'Cos φ', ''), ('elec_freq', 'Честота', ' Hz'),
+    *_OFFICE_AC_FIELDS, *((f'pv{n}_{k}', f'PV{n} {t}', u) for n in range(1, 9) for k, t, u in (('u', 'напрежение', ' V'), ('i', 'ток', ' A'))),
+    *((f'mppt_{n}_cap', f'MPPT{n} общо', ' kWh') for n in range(1, 5)), ('mppt_total_cap', 'DC общо', ' kWh'),
+    ('run_state', 'Връзка (1 = да)', ''), ('inverter_state', 'Код на състоянието', '')]
+OFFICE_METER_FIELDS = [
+    ('active_power', 'Мощност (минус = консумация)', ' W'), *((f'active_power_{p}', f'Мощност {p.upper()}', ' W') for p in 'abc'),
+    ('reactive_power', 'Реактивна', ' var'), ('total_apparent_power', 'Привидна', ' kVA'), ('power_factor', 'Cos φ', ''), *_OFFICE_AC_FIELDS,
+    ('reverse_active_cap', 'Консумация (брояч)', ' kWh'), ('active_cap', 'Обратна посока (брояч)', ' kWh'),
+    ('forward_reactive_cap', 'Реактивна + (брояч)', ' kvarh'), ('reverse_reactive_cap', 'Реактивна − (брояч)', ' kvarh')]
+OFFICE_ALARM_HEAD = ['Време', 'Състояние', 'Ниво', 'Аларма', 'Причина', 'Какво да се направи']
+
+
+def _office_alarm_row(alarm):
+    d = json.loads(alarm.data_json)
+    state = 'активна' if time.time() - alarm.seen < OFFICE_ALARM_ACTIVE else 'приключила след ' + _log_time(alarm.seen)
+    return [_log_time(alarm.ts), state, {1: 'критична', 2: 'сериозна', 3: 'лека', 4: 'предупреждение'}.get(d.get('lev'), '—')] \
+        + [d.get(k) or '—' for k in ('alarmName', 'alarmCause', 'repairSuggestion')]
+
+
+def _office_log_sections(limit):
+    value = lambda d, k, unit: '—' if d.get(k) is None else f'{round(d[k], 3)}{unit}'
+    q = OfficeSolarReading.query
+    readings = [(_log_time(r.ts), json.loads(r.data_json).get('raw') or {}) for r in q.order_by(OfficeSolarReading.ts.desc()).limit(limit)]
+    out = [{'title': title, 'head': ['Време'] + [label for _, label, _ in fields], 'total': q.count(),
+            'rows': [[t] + [value(raw.get(part) or {}, k, unit) for k, _, unit in fields] for t, raw in readings]}
+           for title, part, fields in (('Инвертор', 'inverter', OFFICE_INVERTER_FIELDS), ('Електромер на офиса', 'meter', OFFICE_METER_FIELDS))]
+    q = OfficeSolarDay.query
+    days = [(r, json.loads(r.data_json or '{}')) for r in q.order_by(OfficeSolarDay.date.desc()).limit(limit)]
+    out.append({'title': 'По дни (отчет на FusionSolar)', 'total': q.count(),
+                'head': ['Ден', 'Продадено', 'Консумация на офиса', 'Приход по цената във FusionSolar', 'На kWp', 'По часове'],
+                'rows': [[r.date, f'{r.kwh} kWh', value(d, 'buyPower', ' kWh'), value(d, 'power_profit', ''),        # no unit: that price went from 0.21 to 0.101 in May 2026, leva or euro is not said value(d, 'perpower_ratio', ' kWh'),
+                          'да' if r.hours_json else 'още не'] for r, d in days]})
+    q = OfficeSolarAlarm.query
+    out.append({'title': 'Аларми', 'head': OFFICE_ALARM_HEAD, 'total': q.count(),
+                'rows': [_office_alarm_row(a) for a in q.order_by(OfficeSolarAlarm.ts.desc()).limit(limit)]})
+    return out
+
+
 @app.route('/admin/device-log')
 @role_required('admin')
 def admin_device_log():
-    """Last ?limit= rows (50 / 200 / 1000 / 5000) the poller wrote for one device: ?kind=shelly|modbus|heatpump|server|machine (a machine = every meter linked to it) &id=."""
+    """Last ?limit= rows (50 / 200 / 1000 / 5000) the poller wrote for one device: ?kind=shelly|modbus|heatpump|office|server|machine (a machine = every meter linked to it) &id=."""
     kind, ident = request.args.get('kind', ''), request.args.get('id', type=int)
     limit = request.args.get('limit', 50, type=int)
     limit = limit if limit in DEVICE_LOG_LIMITS else 50
@@ -26563,6 +26797,8 @@ def admin_device_log():
         c = Convector.query.get_or_404(ident)
         title, sections = c.name, [_convector_log_section(c, limit)]
         energy_devices.append({'key': f'conv:{c.id}', 'name': c.name})
+    elif kind == 'office':
+        title, sections = 'Офис: инвертор и електромер', _office_log_sections(limit)
     elif kind == 'heatpump':
         title, sections = 'Термопомпа', [_heatpump_log_section(limit)]
     elif kind == 'server':

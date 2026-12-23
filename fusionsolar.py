@@ -51,28 +51,45 @@ class Client:
         rows = self._call('getDevRealKpi', devIds=str(self.devices[kind]), devTypeId=kind) if kind in self.devices else None
         return rows[0]['dataItemMap'] if rows else {}
 
+    def _station(self, name, **body):
+        self.plant = self.plant or self._call('stations', pageNo=1)['list'][0]['plantCode']
+        return self._call(name, stationCodes=self.plant, **body) or []
+
     def read(self):
         """One reading, see reading()."""
         if not self.devices:
-            self.plant = self._call('stations', pageNo=1)['list'][0]['plantCode']
-            self.devices = {d['devTypeId']: d['id'] for d in self._call('getDevList', stationCodes=self.plant) if d['devTypeId'] in (INVERTER, METER)}
-        plant = self._call('getStationRealKpi', stationCodes=self.plant)
+            self.devices = {d['devTypeId']: d['id'] for d in self._station('getDevList') if d['devTypeId'] in (INVERTER, METER)}
+        plant = self._station('getStationRealKpi')
         return reading(plant[0]['dataItemMap'] if plant else {}, self._device(INVERTER), self._device(METER))
 
     def month(self, ts):
-        """{ISO date: kWh made} of the finished days of the month that `ts` (unix s) is in."""
-        if not self.plant:
-            self.plant = self._call('stations', pageNo=1)['list'][0]['plantCode']
-        days = {datetime.fromtimestamp(r['collectTime'] / 1000).date().isoformat(): r['dataItemMap'].get('PVYield')
-                for r in self._call('getKpiStationDay', stationCodes=self.plant, collectTime=int(ts * 1000))}
-        return {d: kwh for d, kwh in days.items() if kwh is not None and d < date.today().isoformat()}
+        """{ISO date: its whole daily report} of the finished days of the month that `ts` (unix s) is in. PVYield = kWh made, buyPower = kWh the
+        meter counted (what the office used), power_profit = the income at the price set in FusionSolar, currency unknown."""
+        days = {datetime.fromtimestamp(r['collectTime'] / 1000).date().isoformat(): _known(r['dataItemMap'])
+                for r in self._station('getKpiStationDay', collectTime=int(ts * 1000))}
+        return {d: report for d, report in days.items() if 'PVYield' in report and d < date.today().isoformat()}
+
+    def hours(self, ts):
+        """[{h: hour, ...its report}] of the day that `ts` (unix s) is in; the consumption is not in it."""
+        return [{'h': datetime.fromtimestamp(r['collectTime'] / 1000).hour, **_known(r['dataItemMap'])}
+                for r in self._station('getKpiStationHour', collectTime=int(ts * 1000))]
+
+    def alarms(self, since, until):
+        """The active alarms raised between two unix times (s), as Huawei gives them."""
+        return self._station('getAlarmList', beginTime=int(since * 1000), endTime=int(until * 1000), language='en_US')
+
+
+def _known(report):
+    return {k: v for k, v in report.items() if v is not None}
 
 
 def reading(plant, inv, meter):
-    """{power, load: kW; day, month, total: kWh; temperature; strings: [{n, u, i}]}; None = not reported.
+    """{power, load: kW; day, month, total, used: kWh; temperature; strings: [{n, u, i}]; raw: all that was reported}; None = not reported.
+    `total` and `used` are the counters of the inverter and of the meter.
     All that the panels make is sold to the grid; the meter measures only what the office uses (the owner, 2026-12-22), so the two are never
     added or subtracted. The meter reports the use as W with a minus."""
     power, watts = inv.get('active_power'), meter.get('active_power')
     return {'power': power, 'load': None if watts is None else round(-watts / 1000, 3),
             'day': plant.get('day_power'), 'month': plant.get('month_power'), 'total': inv.get('total_cap'), 'temperature': inv.get('temperature'),
+            'used': meter.get('reverse_active_cap'), 'raw': {'plant': _known(plant), 'inverter': _known(inv), 'meter': _known(meter)},
             'strings': [{'n': n, 'u': inv[f'pv{n}_u'], 'i': inv.get(f'pv{n}_i') or 0} for n in range(1, 9) if inv.get(f'pv{n}_u') is not None]}
