@@ -73,8 +73,9 @@
         <div data-energy-panel data-key="office:use" data-url="{{ url_for('admin_energy_report') }}"></div>
         <form method="post" action="{{ url_for('admin_office_power_prices') }}" class="op-bar">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label>Цена ден <input class="price" name="day" inputmode="decimal" value="{{ tariff.price_day or '' }}"> €/kWh</label>
+            <label>Покупна цена (консумация) ден <input class="price" name="day" inputmode="decimal" value="{{ tariff.price_day or '' }}"> €/kWh</label>
             <label>нощ <input class="price" name="night" inputmode="decimal" value="{{ tariff.price_night or '' }}"> €/kWh</label>
+            <label>Продажна цена (соларна) <input class="price" name="sell" inputmode="decimal" value="{{ tariff.price_sell }}"> €/kWh</label>
             <button type="submit" class="btn-secondary">Запиши цените</button>
             <span class="text-muted">Нощна тарифа: {{ '%02d'|format(tariff.night_from) }}:00 - {{ '%02d'|format(tariff.night_to) }}:00</span>
         </form>
@@ -94,8 +95,9 @@
 <script src="{{ url_for('static', filename='js/energy_panel.js') }}"></script>
 <script>
 (function () {
-    var $ = function (id) { return document.getElementById(id); }, MADE = '#c98500', USED = '#3987e5', view = 'month', pts = [], slots = null;
+    var $ = function (id) { return document.getElementById(id); }, MADE = '#c98500', USED = '#3987e5', SELL = {{ tariff.price_sell|tojson }}, view = 'month', pts = [], slots = null;
     function num(v, d) { return v == null ? '–' : v.toLocaleString('bg-BG', {minimumFractionDigits: d, maximumFractionDigits: d}); }
+    function euro(kwh) { return num(kwh == null ? null : kwh * SELL, 2) + ' €'; }
     function tiles(box, rows) {
         box.replaceChildren();
         rows.forEach(function (r) {
@@ -107,7 +109,7 @@
         return fetch("{{ url_for('api_office_solar') }}").then(function (r) { return r.json(); }).then(function (d) {
             var n = d.now, raw = n && n.raw || {}, inv = raw.inverter || {};
             if (!n) { $('opOld').textContent = 'Още няма данни от FusionSolar.'; return; }
-            tiles($('opLive'), [['Продаваме сега', num(n.power, 2) + ' kW'], ['Продадено днес', num(n.day, 1) + ' kWh'], ['Продадено този месец', num(n.month, 0) + ' kWh'],
+            tiles($('opLive'), [['Продаваме сега', num(n.power, 2) + ' kW'], ['Продадено днес', num(n.day, 1) + ' kWh'], ['Приход днес', euro(n.day), 'По продажната цена'], ['Продадено този месец', num(n.month, 0) + ' kWh'],
                 ['Продадено общо', num(n.total == null ? null : n.total / 1000, 1) + ' MWh'], ['Консумация на офиса сега', num(n.load, 2) + ' kW'],
                 ['Консумация общо', num(n.used == null ? null : n.used / 1000, 1) + ' MWh', 'Броячът на електромера'],
                 ['Инвертор', num(n.temperature, 1) + ' °C'], ['КПД на инвертора', num(inv.efficiency, 1) + ' %']]);
@@ -149,13 +151,14 @@
     function show(d) {
         var sum = function (k) { var v = pts.filter(function (p) { return p[k] != null; }); return v.length ? v.reduce(function (a, p) { return a + p[k]; }, 0) : null; };
         pts = d.points || [];
-        tiles($('opSum'), [['Продадено', num(sum('made'), 1) + ' kWh'], ['Консумация на офиса', num(sum('used'), 1) + ' kWh']]);
+        tiles($('opSum'), [['Продадено', num(sum('made'), 1) + ' kWh'], ['Консумация на офиса', num(sum('used'), 1) + ' kWh'],
+            ['Приход при ' + SELL.toLocaleString('bg-BG', {maximumFractionDigits: 5}) + ' €/kWh', euro(sum('made')), 'Продадените kWh по днешната продажна цена, и за старите периоди']]);
         $('opNote').textContent = d.error || ((d.first ? 'Изтеглени са данни от ' + d.first.split('-').reverse().join('.') + '; по-старите се теглят постепенно. ' : '') +
             (view === 'day' ? 'Консумацията по часове се записва от 22.12.2026; за по-старите дни FusionSolar дава само общо за деня.' : ''));
         var head = document.createElement('thead'), body = document.createElement('tbody');
         var row = function (box, tag, cells) { var tr = document.createElement('tr'); cells.forEach(function (t) { var e = document.createElement(tag); e.textContent = t; tr.append(e); }); box.append(tr); };
-        row(head, 'th', ['Период', 'Продадено, kWh', 'Консумация, kWh']);
-        pts.forEach(function (p) { row(body, 'td', [name(p), num(p.made, 2), num(p.used, 2)]); });
+        row(head, 'th', ['Период', 'Продадено, kWh', 'Консумация, kWh', 'Приход']);
+        pts.forEach(function (p) { row(body, 'td', [name(p), num(p.made, 2), num(p.used, 2), euro(p.made)]); });
         $('opTable').replaceChildren(head, body); draw();
     }
     var seq = 0;
@@ -181,7 +184,7 @@
         var i = at(e), t = $('opTip'), p = pts[i];
         t.style.display = p ? 'block' : 'none'; if (!p) return;
         t.replaceChildren();
-        [name(p), 'Продадено: ' + num(p.made, 2) + ' kWh', 'Консумация: ' + num(p.used, 2) + ' kWh'].forEach(function (s, k) { var d = document.createElement(k ? 'div' : 'b'); d.textContent = s; t.append(d); });
+        [name(p), 'Продадено: ' + num(p.made, 2) + ' kWh, ' + euro(p.made), 'Консумация: ' + num(p.used, 2) + ' kWh'].forEach(function (s, k) { var d = document.createElement(k ? 'div' : 'b'); d.textContent = s; t.append(d); });
         var x = slots.L + slots.slot * (i + 0.5); t.style.left = (x + 14 + t.offsetWidth > slots.w ? x - 14 - t.offsetWidth : x + 14) + 'px';
     };
     $('opChart').onmouseleave = function () { $('opTip').style.display = 'none'; };

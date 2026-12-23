@@ -11,7 +11,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'of
 
 import fusionsolar
 import solar_site
-from app import OfficeSolarAlarm, OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_history_tick, _office_months, \
+from app import OfficeSolarAlarm, OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_history_tick, _office_log_sections, _office_months, \
     _office_solar_tick, _office_wait, _horizon, _sun_lit_periods, app, db
 
 OFFICE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d', 'office')
@@ -237,7 +237,12 @@ def test_everything_is_logged_and_shown_apart_from_the_factory():
     use = report('use')
     assert (use['cards'][0]['kwh'], use['cards'][0]['cost']) == (3.0, None) and use['series']['p_a'][0][1] == 900 and use['series']['power'][0][1] == 12000
     browser.post('/admin/office-power/prices', data={'day': '0,20', 'night': '0,10'})
-    assert round(report('use')['cards'][0]['cost'], 3) == 0.6
+    income = lambda: round(report('solar')['cards'][0]['cost'], 4)
+    assert round(report('use')['cards'][0]['cost'], 3) == 0.6 and income() == 0.1518                # 1.5 kWh sold at the owner's 0.1012
+    browser.post('/admin/office-power/prices', data={'sell': '0,2'})
+    assert round(report('use')['cards'][0]['cost'], 3) == 0.6 and income() == 0.3
+    with app.app_context():
+        assert all(len(r) == len(s['head']) for s in _office_log_sections(50) for r in s['rows'])
     assert browser.get('/admin/energy-report?key=office:x').status_code == 404
     log = browser.get('/admin/device-log?kind=office').get_data(as_text=True)
     assert 'Low insulation' in log and '700.0 V' in log and '150.0 kWh' in log

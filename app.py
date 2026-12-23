@@ -25814,17 +25814,18 @@ def api_office_solar():
 
 # The office's own consumption page, apart from the factory's /admin/power. What the panels make is sold and the meter counts what the office
 # uses (see fusionsolar.reading()): two separate numbers everywhere, never added or subtracted.
-OFFICE_PRICE_KEY = 'settings.office_price_'      # + day / night: EUR per kWh that the office pays
+OFFICE_PRICE_KEY = 'settings.office_price_'      # + day / night: EUR per kWh that the office pays; + sell: EUR per kWh it is paid
+OFFICE_SELL = 0.1012        # owner 2026-12-23: 0.198 BGN = 0.1012 EUR; until another one is saved on the page
 
 
 def _office_tariff():
     """The cfg for _heatpump_tariff(): the office's own prices; the night hours are the ones of the heat pump page."""
-    def price(name):
+    def price(name, default=0.0):
         try:
             return float(get_text(OFFICE_PRICE_KEY + name, ''))
         except ValueError:
-            return 0.0
-    return {**_heatpump_cost_cfg(), 'price_day': price('day'), 'price_night': price('night')}
+            return default
+    return {**_heatpump_cost_cfg(), 'price_day': price('day'), 'price_night': price('night'), 'price_sell': price('sell', OFFICE_SELL)}
 
 
 def _office_rows(since, until):
@@ -25873,7 +25874,8 @@ def _office_report(part, since, until):
                 for k in 'ui':
                     series.setdefault(f'{k}{n}', []).append([ts, strings[n][k] if n in strings else None])
     if part == 'solar':
-        cards.append({'label': 'Произведено и продадено', 'tip': 'По брояча на инвертора.', 'cost': None, 'kwh': sum(e for _, e in _office_steps(rows, 'total', 'power'))})
+        made = sum(e for _, e in _office_steps(rows, 'total', 'power'))
+        cards.append({'label': 'Произведено и продадено', 'tip': 'По брояча на инвертора и продажната цена от тази страница.', 'cost': made * cfg['price_sell'], 'kwh': made})
     elif part == 'use':
         steps, priced = _office_steps(rows, 'used', 'load'), cfg['price_day'] or cfg['price_night']
         cards.append({'label': 'Консумация на офиса', 'tip': 'По електромера на офиса и цените за офиса от тази страница.', 'kwh': sum(e for _, e in steps),
@@ -25898,7 +25900,7 @@ def admin_office_power():
 @role_required('admin')
 def admin_office_power_prices():
     try:
-        prices = {k: float((request.form.get(k) or '0').replace(',', '.')) for k in ('day', 'night')}
+        prices = {k: float((request.form[k] or '0').replace(',', '.')) for k in ('day', 'night', 'sell') if k in request.form}
     except ValueError:
         prices = {'day': -1}
     if not all(0 <= p <= 10 for p in prices.values()):
@@ -25907,7 +25909,7 @@ def admin_office_power_prices():
     for k, p in prices.items():
         _heatpump_save_setting(OFFICE_PRICE_KEY + k, str(p))
     db.session.commit()
-    log_action(f"Офис: цена на тока ден {prices['day']} / нощ {prices['night']}")
+    log_action('Офис: цени на тока ' + ', '.join(f'{k} {p}' for k, p in prices.items()))
     flash('Цените за офиса са запазени.', 'success')
     return redirect(url_for('admin_office_power'))
 
@@ -26754,7 +26756,7 @@ def _office_log_sections(limit):
     days = [(r, json.loads(r.data_json or '{}')) for r in q.order_by(OfficeSolarDay.date.desc()).limit(limit)]
     out.append({'title': 'По дни (отчет на FusionSolar)', 'total': q.count(),
                 'head': ['Ден', 'Продадено', 'Консумация на офиса', 'Приход по цената във FusionSolar', 'На kWp', 'По часове'],
-                'rows': [[r.date, f'{r.kwh} kWh', value(d, 'buyPower', ' kWh'), value(d, 'power_profit', ''),        # no unit: that price went from 0.21 to 0.101 in May 2026, leva or euro is not said value(d, 'perpower_ratio', ' kWh'),
+                'rows': [[r.date, f'{r.kwh} kWh', value(d, 'buyPower', ' kWh'), value(d, 'power_profit', ''), value(d,'perpower_ratio', ' kWh'),
                           'да' if r.hours_json else 'още не'] for r, d in days]})
     q = OfficeSolarAlarm.query
     out.append({'title': 'Аларми', 'head': OFFICE_ALARM_HEAD, 'total': q.count(),
