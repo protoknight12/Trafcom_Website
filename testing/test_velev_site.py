@@ -54,7 +54,7 @@ def plan(**inputs):
 
 
 def test_the_electricity_adds_up():
-    v, r = plan(battery=200, power=100)
+    v, r = plan(battery=200, power=100, spare=0)
     for year, size in ((r['without'], 0), (r['with'], 200)):
         lost = year['charged'] * (1 / math.sqrt(0.9) - math.sqrt(0.9))
         assert abs(year['made'] + year['bought'] - year['load'] - year['sold'] - year['lost'] - lost) < 1
@@ -65,6 +65,19 @@ def test_the_electricity_adds_up():
     sun_only = plan(charge_grid='no', load=2000)[1]['with']
     assert sun_only['charged'] < r['with']['charged']
     assert plan(export=0, battery=0)[1]['without']['sold'] == 0
+
+
+def test_an_outage():
+    use = dict(battery=200, power=200, load=250, base=15)
+    half, full = plan(**use, spare=50)[1]['with'], plan(**use, spare=100)[1]['with']
+    b = half['backup']
+    assert abs(b['night'] - 100 * math.sqrt(0.9) / b['load']) < 1e-9 and b['night'] < b['december'] < b['year'] < b['june']
+    assert full['cycles'] == 0 and abs(full['backup']['night'] - 2 * b['night']) < 1e-9 and half['cycles'] > 0
+    paid = plan(**use, outages=10, outage_h=1, outage_cost=100)[1]['with']
+    assert abs(paid['saved'] - half['saved'] - paid['backup']['share'] * 1000) < 0.01 and 0.9 < paid['backup']['share'] < 1.001
+    weak = plan(**{**use, 'power': 20})[1]['with']['backup']
+    assert not weak['enough'] and weak['share'] == weak['night'] == 0
+    assert plan(battery=0)[1]['with']['backup'] is None
 
 
 def test_the_money_adds_up():

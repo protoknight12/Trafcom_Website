@@ -1,7 +1,6 @@
 """The planned installation of a site from sites/<name>/plans.json (sites/build_plans.py): which modules, what the battery does hour by hour, everything that
 has to be bought and done, and whether the investment pays. build(site, plans, inputs) -> everything the page, the printed business plan and the offer show.
 All money is EUR without VAT. The unit costs in COSTS and the values in FIELDS are estimates until a supplier's quote or the client's bills replace them."""
-import functools
 import heapq
 import itertools
 import math
@@ -22,6 +21,11 @@ FIELDS = {
     'power': (100, 1, 2000, 'Мощност на батерията', 'kW', 'Батерия'),
     'efficiency': (90, 50, 100, 'КПД заряд и разряд', '%', 'Батерия'),
     'charge_grid': ('yes', {'yes': 'да', 'no': 'не, само от слънцето'}, None, 'Заряд от мрежата', '', 'Батерия'),
+    'spare': (50, 0, 100, 'Неприкосновен запас за спиране на тока', '% от батерията', 'Прекъсвания'),
+    'critical': (100, 1, 100, 'Дял от товара, който остава включен', '%', 'Прекъсвания'),
+    'outages': (0, 0, 1000, 'Спирания в работно време', 'на година', 'Прекъсвания'),
+    'outage_h': (2, 0.1, 24, 'Средна продължителност', 'ч', 'Прекъсвания'),
+    'outage_cost': (0, 0, 100000, 'Загуба при един час без ток', '€/ч', 'Прекъсвания'),
     'load': (250, 0, 20000, 'Потребление на година', 'MWh', 'Потребление'),
     'days': (5, 1, 7, 'Работни дни в седмицата', 'дни', 'Потребление'),
     'shift_from': (8, 0, 23, 'Начало на смяната', 'ч', 'Потребление'),
@@ -189,6 +193,33 @@ def flows(made, v, size, power):
     return out
 
 
+def backup(made, v, size, power):
+    """Hours of work without the grid when it stops at an hour of the shift and only the reserve is in the battery: by night (no sun), and the average outage of a working day
+    in December, in June and in the whole year; `share` = the part of an outage of `outage_h` hours that is covered. Average load: starting currents and peaks are not in it."""
+    need = demand(v)[0] * v['critical'] / 100
+    work = need[v['shift_from']]
+    store, eff = size * v['spare'] / 100, math.sqrt(v['efficiency'] / 100)
+    if not size or not work:
+        return None
+    lasts = np.zeros(made.shape[:2])
+    share = 0.0
+    starts = range(v['shift_from'], v['shift_to'])
+    for start in starts:
+        charge, hours, on = np.full(made.shape[:2], store), np.zeros(made.shape[:2]), np.full(made.shape[:2], power >= work)
+        for h in range(start, start + 24):
+            net = made[:, :, h % 24] - work                                             # the shift goes on until the battery is empty
+            draw = np.maximum(-net, 0) / eff
+            part = np.where(on, np.minimum(1, np.divide(charge, draw, out=np.ones_like(draw), where=draw > 0)), 0)
+            hours += part
+            charge = np.minimum(np.maximum(charge - draw, 0) + np.maximum(net, 0) * eff, size)
+            on &= part >= 1
+        lasts += hours / len(starts)
+        share += float((np.minimum(hours / v['outage_h'], 1).mean(1) * MONTH_DAYS).sum() / MONTH_DAYS.sum()) / len(starts)
+    return {'load': work, 'night': store * eff / work if power >= work else 0.0, 'december': float(lasts[11].mean()), 'june': float(lasts[5].mean()),
+            'year': float((lasts.mean(1) * MONTH_DAYS).sum() / MONTH_DAYS.sum()), 'share': share, 'enough': power >= work,
+            'worth': share * v['outages'] * v['outage_h'] * v['outage_cost']}
+
+
 # ---- what has to be bought and done: (key, group, name, unit, our cost for one; None = from the hourly rate) ----
 COSTS = [
     ('panel', 'Панели и конструкция', 'Фотоволтаичен панел {panel} Wp, двустранен, N-type', 'бр', 0),
@@ -346,7 +377,14 @@ def build(site, plans, v):
     """Everything for clean inputs `v`."""
     lay = layout(plans, v)
     made = production(lay)
-    run = functools.lru_cache(None)(lambda size, power: flows(made, v, size, power))
+
+    def run(size, power):
+        """The year with a battery whose reserve only waits for an outage; what an avoided outage is worth counts as saved."""
+        year = flows(made, v, size * (1 - v['spare'] / 100), power)
+        year['backup'] = backup(made, v, size, power)
+        year['cycles'] = year['charged'] / size if size else 0
+        year['saved'] += year['backup']['worth'] if year['backup'] else 0
+        return year
     without, with_ = run(0, 0), run(v['battery'], v['power'])
     rows = equipment(site, lay, v)
     calc = {**v, 'rows': {k: {'cost': r['cost']} for k, r in v['rows'].items() if 'cost' in r}}      # quantities typed for the chosen variant say nothing about the others
@@ -359,9 +397,9 @@ def build(site, plans, v):
                        **{k: finance(w, equipment(site, other, w), other['kwh'], year, year)[k] for k in ('capex', 'payback', 'npv')}})
     sizes = []
     for size in sorted({*(s * v['cabinet'] for s in SIZES), v['battery']}):
-        w = {**(v if size == v['battery'] else calc), 'battery': size, 'power': v['power'] if size == v['battery'] else max(1, size / 2)}
+        w = {**(v if size == v['battery'] else calc), 'battery': size, 'power': v['power'] if size == v['battery'] else max(1, size * v['power'] / v['battery'] if v['battery'] else size / 2)}
         year = run(size, w['power']) if size else without
-        sizes.append({'size': size, 'on': size == v['battery'], 'cycles': year['cycles'], 'own': year['own'], 'saved': year['saved'],
+        sizes.append({'size': size, 'on': size == v['battery'], 'cycles': year['cycles'], 'own': year['own'], 'saved': year['saved'], 'backup': year['backup'],
                       **{k: finance(w, equipment(site, lay, w), lay['kwh'], without, year)[k] for k in ('capex', 'payback', 'npv')}})
     top = max(sizes, key=lambda s: s['npv'])
     top['best'] = True
