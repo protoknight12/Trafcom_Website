@@ -26,7 +26,7 @@ FIELDS = {
     'panel': ('720', {}, None, 'Панел', '', 'Централа'),
     'where': ('road', {'road': 'халето до пътя', 'river': 'сградата до реката', 'all': 'двете, където е най-добре'}, None, 'Сграда', '', 'Централа'),
     'mount': ('south', {'south': 'на юг, постоянен ъгъл', 'adjust': 'на юг, два ъгъла в годината', 'flush': 'легнали върху покрива'}, None, 'Монтаж', '', 'Централа'),
-    'cut': ('no', {'no': 'остават', 'yes': 'отрязани'}, None, 'Дърветата', '', 'Централа'),
+    'cut': ('no', {'no': 'остават', 'yes': 'отрязани тези, които пречат'}, None, 'Дърветата край реката', '', 'Централа'),
     'inverter': ('50', {}, None, 'Хибриден инвертор', '', 'Централа'),
     'string': (16, 4, 30, 'Панели в един стринг', 'бр', 'Централа'),
     'battery_model': ('100', {}, None, 'Батерия', '', 'Батерия'),
@@ -39,6 +39,7 @@ FIELDS = {
     'outage_h': (2, 0.1, 24, 'Средна продължителност', 'ч', 'Прекъсвания'),
     'outage_cost': (0, 0, 100000, 'Загуба при един час без ток', '€/ч', 'Прекъсвания'),
     'load': (250, 0, 20000, 'Потребление на година', 'MWh', 'Потребление'),
+    'peak': (0, 0, 5000, 'Върхова мощност на консуматорите (0 = приета 1,5 x средната)', 'kW', 'Потребление'),
     'days': (5, 1, 7, 'Работни дни в седмицата', 'дни', 'Потребление'),
     'shift_from': (8, 0, 23, 'Начало на смяната', 'ч', 'Потребление'),
     'shift_to': (17, 1, 24, 'Край на смяната', 'ч', 'Потребление'),
@@ -81,6 +82,7 @@ SHOW = {'yield': 'Производство и сравнение на монта
         'compare': 'Сравнение на двете сгради', 'total': 'Обща цена', 'business': 'Бизнес план'}
 MOUNTS = {'flush': 'легнали върху покрива', 'south': 'на юг, постоянен ъгъл', 'adjust': 'на юг, два ъгъла'}
 SIZES = 0, 1, 2, 3, 4, 6                       # batteries compared, times 50 kWh when one is smaller
+PEAK = 1.5                                     # assumed: the highest power over the average of the shift, until it is measured
 LEVELS = 20                                    # steps of charge in the battery's day
 
 
@@ -96,10 +98,15 @@ def fields(catalog):
 
 
 def chosen(v, catalog):
-    """Clean inputs with the chosen models in p, i, b and what follows from them: inverters (count), battery (usable kWh) and power (kW)."""
+    """Clean inputs with the chosen models in p, i, b and what follows from them: inverters (count), battery (usable kWh) and power (kW).
+    With a battery the site has to work without the grid: the inverters and the batteries are each as many as the highest power of the consumers (`need`) takes."""
     p, i, b = (catalog[v[k]] for k in CHOSEN)
+    average = float(demand(v)[0][v['shift_from']])
+    need = max(v['peak'] or PEAK * average, average) * v['critical'] / 100
+    least = min(max(1, math.ceil(need / b['kw'] - 1e-9)), FIELDS['batteries'][2])
+    v = {**v, 'asked': v.get('asked', v['batteries']), 'batteries': max(v['batteries'], least) if v['batteries'] else 0, 'need': need, 'least': least}
     inside = v['batteries'] * b.get('inverter', 0)
-    work = float(demand(v)[0][v['shift_from']]) * v['critical'] / 100 if v['batteries'] else 0
+    work = need if v['batteries'] else 0
     count = max(0 if inside else 1, math.ceil((max(v['kwp'] / 1.3, work) - inside) / i['kw'] - 1e-9))
     count = v['rows'].get('inverter', {}).get('q', count)
     return {**v, 'semo': catalog.get('semo', {}).get('items', {}), 'hours': catalog['market']['hours'] if v['market'] == 'month' else None, 'market_name': catalog.get('market', {}).get('name'), 'p': p, 'i': i, 'b': b, 'inverters': count, 'inside': inside, 'battery': v['batteries'] * b['kwh'], 'power': min(v['batteries'] * b['kw'], count * i['kw'] + inside)}
@@ -114,6 +121,10 @@ def warnings(v):
         out.append('Инверторът е монофазен, а халето е трифазно.')
     if v['inverters'] + (v['batteries'] if v['inside'] else 0) > 10:
         out.append(f"Нужни са {v['inverters']:g} инвертора; обикновено паралелно работят най-много 10. Изберете по-голям.")
+    if v['batteries'] > v['asked']:
+        out.append(f"Батериите са {v['batteries']} вместо {v['asked']}: толкова са нужни за {v['need']:.0f} kW консуматори.")
+    if v['batteries'] and v['power'] < v['need'] - 1e-9:
+        out.append(f"Инверторите и батериите дават {v['power']:.0f} kW, а консуматорите искат {v['need']:.0f} kW.")
     if v['batteries'] and not b['outdoor']:
         out.append('Батерията е само за закрито: в цената е добавено помещение.')
     return out
@@ -265,7 +276,7 @@ def flows(made, v, size, power):
 
 def backup(made, v, size, power):
     """Hours of work without the grid when it stops at an hour of the shift and only the reserve is in the battery: by night (no sun), and the average outage of a working day
-    in December, in June and in the whole year; `share` = the part of an outage of `outage_h` hours that is covered. Average load: starting currents and peaks are not in it."""
+    in December, in June and in the whole year; `share` = the part of an outage of `outage_h` hours that is covered. The hours are with the average load; the highest power has to fit (`need`), starting currents are not in it."""
     need = demand(v)[0] * v['critical'] / 100
     work = need[v['shift_from']]
     store, eff = size * v['spare'] / 100, math.sqrt(v['efficiency'] / 100)
@@ -275,7 +286,7 @@ def backup(made, v, size, power):
     share = 0.0
     starts = range(v['shift_from'], v['shift_to'])
     for start in starts:
-        charge, hours, on = np.full(made.shape[:2], store), np.zeros(made.shape[:2]), np.full(made.shape[:2], power >= work)
+        charge, hours, on = np.full(made.shape[:2], store), np.zeros(made.shape[:2]), np.full(made.shape[:2], power >= v['need'] - 1e-9)
         for h in range(start, start + 24):
             net = made[:, :, h % 24] - work                                             # the shift goes on until the battery is empty
             draw = np.maximum(-net, 0) / eff
@@ -285,8 +296,8 @@ def backup(made, v, size, power):
             on &= part >= 1
         lasts += hours / len(starts)
         share += float((np.minimum(hours / v['outage_h'], 1).mean(1) * MONTH_DAYS).sum() / MONTH_DAYS.sum()) / len(starts)
-    return {'load': work, 'night': store * eff / work if power >= work else 0.0, 'december': float(lasts[11].mean()), 'june': float(lasts[5].mean()),
-            'year': float((lasts.mean(1) * MONTH_DAYS).sum() / MONTH_DAYS.sum()), 'share': share, 'enough': power >= work,
+    return {'load': work, 'night': store * eff / work if power >= v['need'] - 1e-9 else 0.0, 'december': float(lasts[11].mean()), 'june': float(lasts[5].mean()),
+            'year': float((lasts.mean(1) * MONTH_DAYS).sum() / MONTH_DAYS.sum()), 'share': share, 'enough': power >= v['need'] - 1e-9,
             'worth': share * v['outages'] * v['outage_h'] * v['outage_cost']}
 
 
@@ -512,11 +523,11 @@ def build(site, plans, v, catalog=CATALOG):
         mounts.append({'name': MOUNTS[m], 'on': m == v['mount'], 'n': other['n'], 'kwh': other['kwh'], 'per': other['kwh'] / other['n'] / other['kw'],
                        **{k: finance(w, equipment(site, other, w), other['kwh'], year, year)[k] for k in ('capex', 'payback', 'npv')}})
     sizes = []
-    for count in sorted({*(s * max(1, round(50 / v['b']['kwh'])) for s in SIZES), v['batteries']}):
+    for count in sorted({*(max(s * max(1, round(50 / v['b']['kwh'])), v['least']) if s else 0 for s in SIZES), v['batteries']}):
         w = v if count == v['batteries'] else chosen({**calc, 'batteries': count}, catalog)
         size = w['battery']
         year = run(size, w['power']) if size else without
-        sizes.append({'size': size, 'count': count, 'on': w is v, 'cycles': year['cycles'], 'own': year['own'], 'saved': year['saved'], 'backup': year['backup'],
+        sizes.append({'size': size, 'count': count, 'on': w is v, 'inverters': w['inverters'], 'power': w['power'], 'cycles': year['cycles'], 'own': year['own'], 'saved': year['saved'], 'backup': year['backup'],
                       **{k: finance(w, equipment(site, lay, w), lay['kwh'], without, year)[k] for k in ('capex', 'payback', 'npv')}})
     top = max(sizes, key=lambda s: s['npv'])
     top['best'] = True

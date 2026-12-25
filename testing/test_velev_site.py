@@ -44,6 +44,23 @@ def test_every_module_lies_whole_on_its_roof_away_from_the_light_sheets():
         assert all(600 < v < 1300 for v in f['cut']) and abs(sum(f['months']['cut']) - 1) < 0.001
 
 
+def test_only_the_trees_in_the_way_are_felled():
+    d = SITE.data
+    fell = [d['trees'][i] for i in d['fell']]
+    assert len(fell) == 15 and all(0 < z < 12 for _, z, *_ in fell)          # the row along the river; the yard, the street and the rows behind it stay
+    with open(os.path.join(FOLDER, 'plans.json')) as f:
+        plans = json.load(f)
+    for f in plans['2384x1303']:
+        if f['roof'] == 'sw' and f['mount'] == 'flush':
+            assert 0.03 < 1 - sum(f['trees']) / sum(f['cut']) < 0.1
+        if f['building'] == 'road':
+            assert abs(sum(f['trees']) - sum(f['cut'])) < 0.001 * sum(f['cut'])
+    with open(os.path.join(FOLDER, 'velev.glb'), 'rb') as f:
+        f.seek(12)
+        names = [n['name'] for n in json.loads(f.read(struct.unpack('<II', f.read(8))[0]))['nodes']]
+    assert sum(n.startswith('Дърво за отсичане') for n in names) == 1 and sum(n.startswith('Дърво') for n in names) == 2
+
+
 def test_model_has_the_roofs_of_the_site_data():
     with open(os.path.join(FOLDER, 'velev.glb'), 'rb') as f:
         f.seek(12)
@@ -131,25 +148,38 @@ def test_the_drawings_have_every_module_on_its_roof():
 
 
 def test_an_outage():
-    use = dict(batteries=2, load=250, base=15)
+    use = dict(batteries=2, load=250, base=15, peak=1)                       # peak below the average: the average counts, 95 kW
     half, full = plan(**use, spare=50)[1]['with'], plan(**use, spare=100)[1]['with']
     b = half['backup']
     assert abs(b['night'] - 100 * math.sqrt(0.9) / b['load']) < 1e-9 and b['night'] < b['december'] < b['year'] < b['june']
     assert full['cycles'] == 0 and abs(full['backup']['night'] - 2 * b['night']) < 1e-9 and half['cycles'] > 0
     paid = plan(**use, outages=10, outage_h=1, outage_cost=100)[1]['with']
     assert abs(paid['saved'] - half['saved'] - paid['backup']['share'] * 1000) < 0.01 and 0.9 < paid['backup']['share'] < 1.001
-    weak = plan(**{**use, 'battery_model': 'weak'})[1]['with']['backup']
+    weak = plan(**use, rows={'inverter': {'q': 1}})[1]['with']['backup']      # 50 kW
     assert not weak['enough'] and weak['share'] == weak['night'] == 0
     assert plan(batteries=0)[1]['with']['backup'] is None
+
+
+def test_the_batteries_and_inverters_carry_the_consumers():
+    for change in ({'peak': 300}, {'peak': 300, 'battery_model': 'whole'}, {'peak': 0}, {'peak': 300, 'critical': 50}, {'peak': 1}):
+        v, r = plan(batteries=1, load=250, **change)
+        v, b = r['v'], r['with']['backup']
+        assert v['power'] >= v['need'] >= b['load'] - 1e-9 and b['enough'] and v['inverters'] * v['i']['kw'] + v['inside'] >= v['need']
+        assert all(s['power'] >= v['need'] for s in r['sizes'] if s['count']) and any(s['count'] == 0 for s in r['sizes'])
+        assert (v['batteries'] - 1) * v['b']['kw'] < v['need'] or v['batteries'] == 1                 # not more than it takes
+        assert any('вместо 1' in w for w in r['warnings']) == (v['batteries'] > 1)
+    assert plan(batteries=1, peak=300)[1]['v']['batteries'] == 6 and plan(batteries=0, peak=300)[1]['v']['batteries'] == 0
+    short = plan(batteries=1, peak=300, rows={'inverter': {'q': 2}})[1]                              # a typed count is kept, with a warning
+    assert not short['with']['backup']['enough'] and any('искат 300 kW' in w for w in short['warnings'])
 
 
 def test_the_models_of_the_price_list():
     def count(r):
         return {x['key']: x['q'] for x in r['rows']}
-    whole = plan(battery_model='whole', batteries=2)[1]
+    whole = plan(battery_model='whole', batteries=2, peak=1)[1]
     assert count(whole)['inverter'] == 2 and count(whole)['battery'] == 2 and whole['v']['power'] == 100 and not whole['warnings']       # 154 kW needed, 100 inside the batteries
     weak = plan(battery_model='weak')[1]
-    assert count(weak)['battery_room'] == 1 and 'battery_base' not in count(weak) and len(weak['warnings']) == 2       # LV with an HV inverter, indoors
+    assert count(weak)['battery_room'] == 1 and 'battery_base' not in count(weak) and len([w for w in weak['warnings'] if 'вместо' not in w]) == 2       # LV with an HV inverter, indoors
     assert 'battery_room' not in count(whole) and any(s['on'] and s['count'] == 2 for s in whole['sizes'])
     assert solar_plan.clean({'panel': 'weak', 'battery_model': '720'}, MODELS)['panel'] == '720'                    # a model of another kind is not taken
 

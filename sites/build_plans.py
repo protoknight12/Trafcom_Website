@@ -6,7 +6,7 @@ solar.py; shade from the trees, the ridge and the rows in front. ~1 minute.
 
 plans.json = {module size: [field, ...]}, field = {building, roof, mount: flush | south | adjust, tilt: [degrees] or [summer, winter], pitch (metres between
 the rows), size: [up the slope, along the row], down: compass direction, at: [[x, y, z] of the centre], trees / cut: [kWh a year per kWp of each module, with
-the trees / without those of the river bank and the yard], months: {trees / cut: 12 shares of the year},
+the trees / without `fell`: the row on the river bank in front of the building, the only trees that take more than 0.2 % of a slope each], months: {trees / cut: 12 shares of the year},
 day: [month][kind of day, from clear to overcast, all equally frequent][clock hour] Wh per kWp, average module, with the trees}."""
 import calendar
 import json
@@ -121,7 +121,7 @@ def energy(d, b, at, down, tilt, pitch, size, rows, trees):
                 lit[i] &= ~((r > 0.03) & (abs(hit @ along) < l / 2) & (abs(hit @ side) < w / 2)).any(0)
     lit = 1 - np.minimum(1, 2 * (1 - lit.mean(1)))                           # a shaded edge stops whole strings of cells: counted twice
     if trees:
-        x, z, top, rad, _ = zip(*d['trees'])
+        x, z, top, rad, _ = zip(*trees)
         x, z, top, rad = (np.array(v, float) for v in (x, z, top, rad))
         flat = np.hypot(sx, sz)[:, None]
         for i, (px, py, pz) in enumerate(at):
@@ -152,13 +152,13 @@ def run(job):
     rows = sky(d['lat'], d['az'], load(own if os.path.exists(own) else os.path.join(FOLDER, 'horizon.json')))
     at = field(d, b, slope, down, tilts, pitch or long * math.cos(math.radians(b['tilt'])) + GAP, size)
     out = {'building': name, 'roof': b['roofs'][slope], 'mount': mount, 'tilt': list(tilts), 'pitch': pitch, 'size': size, 'down': down, 'at': at.round(2).tolist(), 'months': {}}
-    for key, trees in (('trees', True), ('cut', False)):
+    for key, trees in (('trees', d['trees']), ('cut', [t for i, t in enumerate(d['trees']) if i not in d['fell']])):
         (kwh, day), *winter = [energy(d, b, at, down, t, pitch, size, rows, trees) for t in tilts]
         if winter:
             summer = np.isin(np.arange(12), SUMMER)
             kwh, day = np.where(summer[:, None], kwh, winter[0][0]), np.where(summer[:, None, None], day, winter[0][1])
         out[key], out['months'][key] = kwh.sum(0).round(1).tolist(), (kwh.sum(1) / kwh.sum()).round(4).tolist()
-        if trees:
+        if key == 'trees':
             out['day'] = day.round().astype(int).tolist()
     return out
 

@@ -103,22 +103,25 @@ def build():
         bm.free()
         unwrap(ob.data)
 
-    # trees: three upright pictures through one axis each, all in one mesh
+    # trees: three upright pictures through one axis each, one mesh for those that may be felled (the page hides them) and one for the rest
     mat = tree_material('leafy')
     w, h = next(n for n in mat.node_tree.nodes if n.type == 'TEX_IMAGE').image.size
-    verts, faces = [], []
-    for q, (x, z, top, r, _) in enumerate(d['trees']):
-        half = max(r, top * w / h / 2 * 0.8)
-        for t in range(3):
-            a = q * 1.3 + t * math.pi / 3
-            c, s = half * math.cos(a), half * math.sin(a)
-            faces.append(tuple(range(len(verts), len(verts) + 4)))
-            verts += [(x - c, -0.2, z - s), (x + c, -0.2, z + s), (x + c, top, z + s), (x - c, top, z - s)]
-    ob = mesh(col, 'Дърво', verts, faces, [mat])
-    layer = ob.data.uv_layers.new(name='UVMap')
-    for i in range(len(verts)):
-        layer.data[i].uv = ((0, 0), (1, 0), (1, 1), (0, 1))[i % 4]
-    ob.data.normals_split_custom_set([(0, 0, 1)] * len(verts))
+    for name, fell in (('Дърво', False), ('Дърво за отсичане', True)):
+        verts, faces = [], []
+        for q, (x, z, top, r, _) in enumerate(d['trees']):
+            if (q in d['fell']) != fell:
+                continue
+            half = max(r, top * w / h / 2 * 0.8)
+            for t in range(3):
+                a = q * 1.3 + t * math.pi / 3
+                c, s = half * math.cos(a), half * math.sin(a)
+                faces.append(tuple(range(len(verts), len(verts) + 4)))
+                verts += [(x - c, -0.2, z - s), (x + c, -0.2, z + s), (x + c, top, z + s), (x - c, top, z - s)]
+        ob = mesh(col, name, verts, faces, [mat])
+        layer = ob.data.uv_layers.new(name='UVMap')
+        for i in range(len(verts)):
+            layer.data[i].uv = ((0, 0), (1, 0), (1, 1), (0, 1))[i % 4]
+        ob.data.normals_split_custom_set([(0, 0, 1)] * len(verts))
 
     for part in ('Земя', 'Стени', 'Покрив', 'Прозорец', 'Съсед', 'Транспортьор', 'Трупи', 'Трафопост'):          # one mesh each: fewer calls to draw
         obs = [o for o in col.objects if o.name.startswith(part)]

@@ -2,7 +2,7 @@
 const HOUSE = SITE.roofs.slice(), ROOFS = Object.fromEntries(HOUSE.map(r => [r.id, r]));
 const roofY = (r, x, z) => { const [a, b, c] = r.corners[0], n = r.normal; return b - (n[0] * (x - a) + n[2] * (z - c)) / n[1]; };
 let CHOSEN = null, LEGS = null;
-const TREES = VEILS.filter(o => o.userData.shade === 'tree'), STUMPS = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.5, 0.6, 12), [0x5b4632, 0xd9b98a, 0x5b4632].map(color => new THREE.MeshStandardMaterial({ color, roughness: 1 })), TREES.length);
+const TREES = VEILS.filter(o => o.userData.fell), STUMPS = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.5, 0.6, 12), [0x5b4632, 0xd9b98a, 0x5b4632].map(color => new THREE.MeshStandardMaterial({ color, roughness: 1 })), TREES.length);
 TREES.forEach((o, i) => STUMPS.setMatrixAt(i, new THREE.Matrix4().makeTranslation(o.position.x, ground(o.position.x, o.position.z) + 0.3, o.position.z)));
 STUMPS.castShadow = STUMPS.receiveShadow = true; STUMPS.visible = false; scene.add(STUMPS);
 function draw(d) {
