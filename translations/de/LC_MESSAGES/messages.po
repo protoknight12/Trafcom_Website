@@ -2964,3 +2964,11 @@ msgstr "Mast"
 #: templates/factory3d_office.html
 msgid "дърветата"
 msgstr "Bäume"
+
+#: templates/partials/navbar.html
+msgid "Фотоволтаичен проект"
+msgstr "Photovoltaik-Projekt"
+
+#: app.py
+msgid "Още няма проект, отворен за вашия профил. Свържете се с нас."
+msgstr "Für Ihr Konto ist noch kein Projekt freigegeben. Bitte nehmen Sie Kontakt mit uns auf."

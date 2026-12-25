@@ -57,7 +57,8 @@ orders through production tracking. The UI is in Bulgarian.
 - **Label printing** — Code128 barcode labels (rendered as inline SVG, no
   external service) for any catalog entry or produced batch.
 - **Role-based access** — `regular_user`, `worker`, `admin`, `web_designer`,
-  with a scoped-down content editor for non-pricing public-page text; new
+  `quality_control` and `solar_client` (sees only the solar project they were
+  let into), with a scoped-down content editor for non-pricing public-page text; new
   registrations can be locked from `/admin/users` without affecting
   existing accounts.
 - **Two-factor auth & email verification** — optional per-user TOTP 2FA

@@ -1,6 +1,9 @@
 {# the places of /factory3d; `place` is passed only by the pages of the office and of ВЕЛЕВ (a plan, for admins and the users they let in) #}
 <div class="grp" id="f3-sites">
+    {# the company's own buildings are for its employees; a client has only the project, so no buttons to switch #}
+    {% if current_user.is_employee %}
     <a class="f3-btn{{ '' if place else ' active' }}" style="text-decoration:none" href="{{ url_for('factory3d') }}">🏭 {{ _('Хале') }}</a>
     <a class="f3-btn{{ ' active' if place == 'office' else '' }}" style="text-decoration:none" href="{{ url_for('factory3d', site='office') }}">🏢 {{ _('Офис на Трафком ООД') }}</a>
     {% if velev_show() is not none %}<a class="f3-btn{{ ' active' if place == 'velev' else '' }}" style="text-decoration:none" href="{{ url_for('factory3d', site='velev') }}">📐 ВЕЛЕВ (проект)</a>{% endif %}
+    {% endif %}
 </div>

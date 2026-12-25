@@ -2923,3 +2923,11 @@ msgstr "the tower"
 #: templates/factory3d_office.html
 msgid "дърветата"
 msgstr "the trees"
+
+#: templates/partials/navbar.html
+msgid "Фотоволтаичен проект"
+msgstr "Solar project"
+
+#: app.py
+msgid "Още няма проект, отворен за вашия профил. Свържете се с нас."
+msgstr "No project has been opened for your account yet. Please contact us."

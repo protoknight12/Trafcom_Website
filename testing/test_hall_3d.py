@@ -323,7 +323,7 @@ def test_admin_sees_full_machine_info_client_does_not(admin_client):
     assert 'X130-SECRET' in page and 'id="mode-plan"' in page and 'id="mode-roof"' in page
     assert admin_client.get('/admin/hall/live').status_code == 200
     assert admin_client.get('/admin/hall').get_data(as_text=True).count("'plan'") >= 1
-    db.session.add(User(username='qa_client', password=generate_password_hash('irrelevant123'), role='regular_user'))
+    db.session.add(User(username='qa_client', password=generate_password_hash('irrelevant123'), role='quality_control'))    # an employee, no admin
     db.session.commit()
     from flask import g
     g.pop('_login_user', None)
@@ -457,13 +457,13 @@ def test_sun_endpoint_and_solar_strings_admin_only(admin_client):
 
     assert solar_of(admin_client)['strings'] == [[3, 3]] and solar_of(admin_client)['inv'][0]['name'] == 'Solis 1'
     from flask import g
-    db.session.add(User(username='qa_c2', password=generate_password_hash('irrelevant123'), role='regular_user'))
+    db.session.add(User(username='qa_c2', password=generate_password_hash('irrelevant123'), role='quality_control'))
     db.session.commit()
     g.pop('_login_user', None)
     c = admin_client.application.test_client()
     c.post('/login', data={'username': 'qa_c2', 'password': 'irrelevant123'})
     g.pop('_login_user', None)
-    assert solar_of(c)['strings'] == [[None, None]]                                     # clients see the layout, not the string wiring
+    assert solar_of(c)['strings'] == [[None, None]]                                     # who is no admin sees the layout, not the string wiring
 
 
 def test_positions_stay_in_sync_between_hall_room_map_and_scheme(admin_client):
@@ -868,7 +868,7 @@ def test_factory3d_hides_security_equipment_from_non_admins(admin_client):
     db.session.flush()
     db.session.add(HallEquipment(kind="camera", ref_id=cam.id, name="QA Camera", x=1, z=1))
     db.session.add(HallEquipment(kind="network", name="QA Switch", x=2, z=2))
-    db.session.add(User(username="qa_regular", password=generate_password_hash("irrelevant123"), role="regular_user"))
+    db.session.add(User(username="qa_regular", password=generate_password_hash("irrelevant123"), role="quality_control"))
     db.session.commit()
     admin_page = admin_client.get("/factory3d").get_data(as_text=True)
     assert "QA Camera" in admin_page and "123.456" in admin_page and "QA Switch" in admin_page

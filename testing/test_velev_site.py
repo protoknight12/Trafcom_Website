@@ -3,6 +3,7 @@ import json
 import math
 import io
 import os
+import re
 import struct
 import tempfile
 import zipfile
@@ -11,11 +12,12 @@ os.environ['SECRET_KEY'] = 'test-secret-key-not-for-production'
 os.environ['DATABASE_URL'] = 'sqlite:///' + os.path.join(tempfile.mkdtemp(), 'velev.db').replace('\\', '/')
 
 import ezdxf
+from flask import url_for
 
 import solar_parts
 import solar_plan
 import solar_site
-from app import EditableText, Offer, User, _horizon, _velev_catalog, _velev_plans, app, db
+from app import SOLAR_CLIENT_ENDPOINTS, EditableText, Offer, User, _horizon, _velev_catalog, _velev_plans, app, db
 
 FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sites', 'velev')
 SITE = solar_site.Site(os.path.join(FOLDER, 'site.json'))
@@ -221,7 +223,7 @@ def test_who_sees_what():
         assert len(z.read('spisak.csv').decode('utf-8-sig').splitlines()) == len(z.namelist())
     client.post('/admin/velev/plan', json={**body, 'show': list(solar_plan.SHOW)})
     assert client.get('/velev/plan').get_json() == seen                       # and the client changed nothing
-    assert 'ВЕЛЕВ' in client.get('/factory3d').get_data(as_text=True) and 'ВЕЛЕВ' not in browser('guest').get('/factory3d').get_data(as_text=True)
+    assert client.get('/factory3d').headers['Location'].endswith('site=velev') and browser('guest').get('/factory3d').status_code == 403
     assert browser('boss').get('/velev/file/site.json').status_code == 404
     assert _horizon('velev') != _horizon('office') and len(_horizon('velev')) == 720
     assert browser('boss').post('/admin/velev/offer').status_code == 302
@@ -230,3 +232,38 @@ def test_who_sees_what():
         models = _velev_catalog()[0]
         total = solar_plan.build(SITE.data, _velev_plans(), solar_plan.clean(body['inputs'], models), models)['finance']['capex']
         assert abs(offer.total - total) < 0.05 and offer.items[0].name == 'Панели и конструкция'
+
+
+def test_the_role_of_a_solar_client():
+    """Only the project and the own account; the company's buildings in 3D are for its employees."""
+    app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+    people = {'sunny': 'solar_client', 'shopper': 'regular_user', 'welder': 'worker', 'tester': 'quality_control', 'chief': 'admin'}
+    with app.app_context():
+        db.create_all()
+        db.session.add_all([User(username=k, password='x', role=r) for k, r in people.items()])
+        db.session.commit()
+        ids = {k: User.query.filter_by(username=k).one().id for k in people}
+    browsers = {k: app.test_client() for k in people}
+    for k, b in browsers.items():
+        with b.session_transaction() as s:
+            s['_user_id'], s['_fresh'] = str(ids[k]), True
+    sunny, shopper, chief = (browsers[k] for k in ('sunny', 'shopper', 'chief'))
+    for url in ('/factory3d', '/factory3d?site=office', '/api/hall/sun', '/api/hall/sun?site=office', '/api/hall/sun/year?site=x'):
+        assert {k: b.get(url).status_code for k, b in browsers.items()} == {'sunny': 403, 'shopper': 403, 'welder': 200, 'tester': 200, 'chief': 200}, url
+    assert 'href="/factory3d' not in shopper.get('/services').get_data(as_text=True) and 'href="/factory3d' in browsers['welder'].get('/services').get_data(as_text=True)
+    assert sunny.get('/').headers['Location'] == '/account'                    # nobody has let them into a project yet
+    assert 'Още няма проект' in sunny.get('/account').get_data(as_text=True)
+    assert 'Клиент фотоволтаици' in chief.get('/admin/users').get_data(as_text=True)
+    chief.post('/admin/velev/plan', json={'save': True, 'inputs': {}, 'viewers': [ids['sunny']], 'show': ['yield']})
+    assert 'Производство' in sunny.get('/velev/plan').get_json()['html'] and sunny.get('/velev/print').status_code == sunny.get('/api/hall/sun?site=velev').status_code == 200
+    for url in ('/factory3d?site=velev', '/account'):
+        links = set(re.findall(r'href="(/[^"]*)"', sunny.get(url).get_data(as_text=True)))
+        assert {x for x in links if not x.startswith(('/static/', '/set-language/'))} <= {'/', '/account', '/logout', '/factory3d?site=velev', '/velev/print', '/account/2fa/setup'}, url
+    with app.test_request_context():
+        rest = [(r, url_for(r.endpoint, **{a: min(getattr(r._converters.get(a), 'items', [1])) for a in r.arguments})) for r in app.url_map.iter_rules() if r.endpoint not in SOLAR_CLIENT_ENDPOINTS]
+    assert len(rest) > 300
+    for rule, url in rest:                                                      # every other page of the site
+        r = sunny.get(url) if 'GET' in rule.methods else sunny.post(url)
+        assert r.status_code == 403 or 'GET' in rule.methods and r.headers.get('Location') == '/factory3d?site=velev', (rule.endpoint, r.status_code)
+    chief.post(f"/admin/users/{ids['shopper']}/update", data={'role': 'solar_client'})
+    assert shopper.get('/services').headers['Location'] == '/account'

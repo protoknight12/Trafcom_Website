@@ -293,6 +293,10 @@ os.makedirs(app.config['GALLERY_FOLDER'], exist_ok=True)
 
 # ----------------- МОДЕЛИ В БАЗАТА ДАННИ -----------------
 
+USER_ROLES = {'regular_user': 'Клиент', 'solar_client': 'Клиент фотоволтаици', 'worker': 'Служител (цех)', 'web_designer': 'Уеб дизайнер',
+              'quality_control': 'Контрол на качеството', 'admin': 'Администратор'}
+
+
 class User(db.Model, UserMixin):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(50), unique=True, nullable=False)
@@ -300,7 +304,7 @@ class User(db.Model, UserMixin):
     # Real name for documents (Съставил, Предал/Приел) - see full_name. Optional, a login without it prints the username.
     first_name = db.Column(db.String(50), nullable=True)
     last_name = db.Column(db.String(50), nullable=True)
-    # roles: 'regular_user', 'worker', 'admin', 'web_designer', 'quality_control'
+    # one of USER_ROLES
     role = db.Column(db.String(20), default='regular_user')
     # Nullable so pre-existing accounts don't need a backfill - required
     # going forward at /register since password reset depends on it.
@@ -340,6 +344,16 @@ class User(db.Model, UserMixin):
     def is_staff(self):
         """Admins and workers both have production/machine-floor access."""
         return self.role in ('admin', 'worker')
+
+    @property
+    def is_employee(self):
+        """Everybody who works for the company, whatever they do there - only they see its buildings in 3D."""
+        return self.role in ('admin', 'worker', 'web_designer', 'quality_control')
+
+    @property
+    def is_solar_client(self):
+        """Sees nothing but the solar project they were let into, see _solar_client_only()."""
+        return self.role == 'solar_client'
 
     @property
     def can_edit_content(self):
@@ -5779,7 +5793,7 @@ def _catalog_item_visible(owner_client_id, viewer_client):
 # navbar's "Приложения" dropdown. key -> label.
 CLIENT_APPS = {'upload': 'DXF CNC Калкулатор', 'generator': 'Параметричен Генератор',
                'generator_price': 'Генератор: изчисляване на цена (иначе само генерира файлове)',
-               'flashing': 'Облицовки от ламарина', 'factory3d': 'Фабрика 3D (карта)'}
+               'flashing': 'Облицовки от ламарина'}
 
 
 def generator_price_on():
@@ -10294,12 +10308,13 @@ def _hall_page(initial):
 
 @app.route('/factory3d')
 @login_required
-@app_access_required('factory3d')
 def factory3d():
-    """Client-facing 3D model of the hall (layout in HallMachine). A machine linked to a ServiceMachineCard shows that card on click;
-    admins get the editor and roof tabs and the full machine information on the same page.
+    """3D model of the hall (layout in HallMachine), for employees; a client is sent to their solar project, if they have one.
+    A machine linked to a ServiceMachineCard shows that card on click; admins get the editor and roof tabs and the full machine information on the same page.
     ?site=office = the company's office with its own solar installation (static/hall3d/office/site.json); nothing of it is mixed with the hall.
     ?site=velev = the planned installation ВЕЛЕВ (sites/velev/), for admins and the users they let in (velev_show())."""
+    if not current_user.is_employee and request.args.get('site') != 'velev' and velev_show() is not None:
+        return redirect(url_for('factory3d', site='velev'))
     place = _sun_site()
     if place == 'office':
         return render_template('factory3d_office.html', site=_office().page(), place=place, is_admin=current_user.is_admin, active_page='factory3d')
@@ -10327,8 +10342,9 @@ def _office_site(changes):
 
 
 def _sun_site():
+    """The place of ?site=, 403 when the current user may not see it: the company's own buildings are for its employees."""
     site = request.args.get('site')
-    if site == 'velev' and velev_show() is None:
+    if (velev_show() is None) if site == 'velev' else not current_user.is_employee:
         abort(403)
     return site if site in ('office', 'velev') else 'hall'
 
@@ -10365,6 +10381,25 @@ def velev_show():
         return set(solar_plan.SHOW)
     saved = _velev_saved()
     return set(saved['show']) if current_user.id in saved['viewers'] else None
+
+
+# All that a solar client can open. An allowlist: a new route stays closed to them until it is added here.
+SOLAR_CLIENT_ENDPOINTS = {'static', 'favicon', 'set_language', 'login', 'logout', 'verify_email', 'account', 'account_update_name', 'account_update_email',
+                          'account_update_password', 'account_resend_verification', 'account_2fa_setup', 'account_2fa_disable',
+                          'factory3d', 'api_hall_sun', 'api_hall_sun_year', 'velev_plan', 'velev_print', 'velev_file'}
+
+
+@app.before_request
+def _solar_client_only():
+    """The role „Клиент фотоволтаици“: the solar project and the own account, no services, library or orders."""
+    if not request.endpoint or request.endpoint in SOLAR_CLIENT_ENDPOINTS or not current_user.is_authenticated or not current_user.is_solar_client:
+        return None
+    if request.method not in ('GET', 'HEAD') or request.path.startswith('/api/'):
+        abort(403)
+    if velev_show() is not None:
+        return redirect(url_for('factory3d', site='velev'))
+    flash(gettext('Още няма проект, отворен за вашия профил. Свържете се с нас.'), 'info')
+    return redirect(url_for('account'))
 
 
 def _velev_built(v):
@@ -13053,7 +13088,7 @@ def admin_users():
         return redirect(url_for('dashboard'))
     all_users = User.query.filter(User.id != current_user.id).all()
     clients = Client.query.order_by(Client.name).all()
-    return render_template('admin_users.html', users=all_users, clients=clients,
+    return render_template('admin_users.html', users=all_users, clients=clients, roles=USER_ROLES,
                            registration_closed=registration_closed(), active_page='admin_users')
 
 
@@ -16802,7 +16837,7 @@ def admin_create_user():
         return redirect(url_for('admin_users'))
 
     role = request.form.get('role', 'regular_user')
-    if role not in ('regular_user', 'worker', 'admin', 'web_designer', 'quality_control'):
+    if role not in USER_ROLES:
         flash('Невалидна роля.', 'danger')
         return redirect(url_for('admin_users'))
     client_id_raw = request.form.get('client_id', '')
@@ -16836,7 +16871,7 @@ def admin_update_user_role(user_id):
         return redirect(url_for('admin_users'))
 
     role = request.form.get('role', '')
-    if role not in ('regular_user', 'worker', 'admin', 'web_designer', 'quality_control'):
+    if role not in USER_ROLES:
         flash('Невалидна роля.', 'danger')
         return redirect(url_for('admin_users'))
 
@@ -16857,7 +16892,7 @@ def admin_update_user(user_id):
     anything still posting to them)."""
     user_to_update = User.query.get_or_404(user_id)
     role = request.form.get('role', user_to_update.role)
-    if role not in ('regular_user', 'worker', 'admin', 'web_designer', 'quality_control'):
+    if role not in USER_ROLES:
         flash('Невалидна роля.', 'danger')
         return redirect(url_for('admin_users'))
     if user_id == current_user.id and role != user_to_update.role:
@@ -35527,8 +35562,7 @@ def get_upload_details(query: str) -> str:
 @anthropic.beta_tool
 def my_profile() -> str:
     """Връща основната информация за акаунта на текущия логнат потребител."""
-    role_labels = {'regular_user': 'Клиент', 'worker': 'Служител', 'admin': 'Администратор', 'web_designer': 'Уеб дизайнер', 'quality_control': 'Контрол на качеството'}
-    lines = [f'Потребителско име: {current_user.username}', f'Роля: {role_labels.get(current_user.role, current_user.role)}']
+    lines = [f'Потребителско име: {current_user.username}', f'Роля: {USER_ROLES.get(current_user.role, current_user.role)}']
     if current_user.email:
         verified = 'потвърден' if current_user.email_verified else 'непотвърден'
         lines.append(f'Имейл: {current_user.email} ({verified})')

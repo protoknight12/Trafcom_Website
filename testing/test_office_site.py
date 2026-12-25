@@ -165,7 +165,7 @@ def test_strings_edits_and_expected_production():
     app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
     with app.app_context():
         db.create_all()
-        for name, role in (('roofer', 'admin'), ('guest', 'regular_user')):
+        for name, role in (('roofer', 'admin'), ('guest', 'quality_control')):
             db.session.add(User(username=name, password='x', role=role))
         db.session.add(OfficeSolarDay(date='2026-06-16', kwh=192.9))
         db.session.commit()

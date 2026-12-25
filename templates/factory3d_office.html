@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% include 'partials/favicon.html' %}
-    <title>{{ site.name if place == 'velev' else _('Офис на Трафком ООД') }} - {{ _('Фабрика 3D') }} - Trafcom</title>
+    <title>{{ site.name if place == 'velev' else _('Офис на Трафком ООД') }}{% if current_user.is_employee %} - {{ _('Фабрика 3D') }}{% endif %} - Trafcom</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <style>
         .f3-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
@@ -42,7 +42,7 @@
 <body>
 {% include 'partials/navbar.html' %}
 <main class="dashboard-container" style="margin-top: 20px; max-width: 98vw;">
-    <h1 style="margin-top:0">{{ _('Фабрика 3D') }}: {{ site.name ~ ' (проект)' if place == 'velev' else _('Офис на Трафком ООД') }}</h1>
+    <h1 style="margin-top:0">{% if current_user.is_employee %}{{ _('Фабрика 3D') }}: {% endif %}{{ site.name ~ ' (проект)' if place == 'velev' else _('Офис на Трафком ООД') }}</h1>
     <div class="f3-bar" id="f3-tabs">
         {% include 'partials/factory3d_sites.html' %}
     </div>
