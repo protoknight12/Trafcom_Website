@@ -12,6 +12,7 @@ import solar_parts
 # key: (default, lowest, highest, label, unit, group); a tuple of choices in place of the limits = a select box
 # id: what can be chosen. The real models with the supplier's prices are in the database only (app.py: _velev_catalog); these are the examples without them.
 # panel: watts, size = the key in plans.json; inverter: kw, volt = its battery side, phases; battery: kwh usable, kw, volt, outdoor, inverter = kW of the inverters inside
+# 'semo': {'kind': 'semo', 'items': {code: {name, cost}}} = the articles for the boards (solar_parts.py) with the prices of shop.semo.bg, the relay of schrack.bg
 CATALOG = {
     '720': {'kind': 'panel', 'name': '720 Wp', 'cost': 93.6, 'watts': 720, 'size': '2384x1303'},
     '600': {'kind': 'panel', 'name': '600 Wp', 'cost': 78, 'watts': 600, 'size': '2382x1134'},
@@ -91,7 +92,7 @@ def chosen(v, catalog):
     work = float(demand(v)[0][v['shift_from']]) * v['critical'] / 100 if v['batteries'] else 0
     count = max(0 if inside else 1, math.ceil((max(v['kwp'] / 1.3, work) - inside) / i['kw'] - 1e-9))
     count = v['rows'].get('inverter', {}).get('q', count)
-    return {**v, 'p': p, 'i': i, 'b': b, 'inverters': count, 'inside': inside, 'battery': v['batteries'] * b['kwh'], 'power': min(v['batteries'] * b['kw'], count * i['kw'] + inside)}
+    return {**v, 'semo': catalog.get('semo', {}).get('items', {}), 'p': p, 'i': i, 'b': b, 'inverters': count, 'inside': inside, 'battery': v['batteries'] * b['kwh'], 'power': min(v['batteries'] * b['kw'], count * i['kw'] + inside)}
 
 
 def warnings(v):
@@ -290,9 +291,9 @@ COSTS = [
     ('ac_change', 'Табла AC', 'Преустройство на таблото НН в трафопоста', 'к-т', 900),
     ('ac_cable', 'Табла AC', 'Кабел от инвертор до главното табло, мед 5x35 mm²', 'm', 19),
     ('ac_main', 'Табла AC', 'Кабел от главното табло до трафопоста, NAYY 4x240 mm²', 'm', 15),
-    ('relay', 'Автоматика', 'Защита за отделяне от мрежата: напрежение, честота, ROCOF', 'бр', 650),
+    ('relay', 'Автоматика', 'Защита за отделяне от мрежата Schrack URNA0345U1: напрежение, честота, ROCOF', 'бр', 0),
     ('ems', 'Автоматика', 'Контролер EMS: батерия, ограничаване на износа, работа по борсови цени', 'бр', 1600),
-    ('meter', 'Автоматика', 'Двупосочен електромер с токови трансформатори', 'бр', 240),
+    ('meter', 'Автоматика', 'Двупосочен електромер с токови трансформатори', 'бр', 0),
     ('network', 'Автоматика', 'Табло за автоматика и комуникация: рутер, комутатор, резервно захранване', 'к-т', 0),
     ('weather', 'Автоматика', 'Датчици за слънчево греене и температура на панела', 'к-т', 320),
     ('data_cable', 'Автоматика', 'Кабел за комуникация RS485/LAN, външен', 'm', 1.1),
@@ -335,7 +336,8 @@ def equipment(site, lay, v):
     room = float(np.median(centres[:, 0])), max(float(centres[:, 2].max()), -200)         # the inverters stand by the middle of the field, on the side of the yard
     run = float(np.mean(abs(centres[:, 0] - room[0]) + abs(centres[:, 2] - room[1]))) + 10
     station = (abs(room[0] - site['substation'][0]) + abs(room[1] - site['substation'][1])) * 1.1 + 10
-    lines = math.ceil((v['inverters'] * v['i']['kw'] + v['inside']) * 1000 / (math.sqrt(3) * 400) / 300)       # 300 A for one NAYY 4x240 in the ground
+    total = (v['inverters'] * v['i']['kw'] + v['inside']) * 1000 / (math.sqrt(3) * 400)
+    lines = math.ceil(total / 300)       # 300 A for one NAYY 4x240 in the ground
     long = float(np.ptp(centres[:, 0]))
     frames, boards = solar_parts.frames(site, lay, v), {b['key']: b for b in solar_parts.boards(lay, v)}
     count = {k: b['count'] for k, b in boards.items()}
@@ -349,7 +351,8 @@ def equipment(site, lay, v):
                 work_roof=round(roof), work_dc=round(strings * 4 + inverters * 6), work_ac=inverters * 16 + cabinets * 12 + 90, work_auto=40 + cabinets * 4,
                 work_lead=round((roof + strings * 4) / 6), crane=2 + math.ceil(cabinets / 4), lift=math.ceil(n / 25), transport=1, travel=math.ceil(n / 14),
                 survey=1, design=1, permits=1, supervision=1, tests=1, training=1)
-    cost = {'panel': v['p']['cost'], 'frame': frames['cost'] / n, **{k: b['cost'] for k, b in boards.items()}, 'inverter': v['i']['cost'], 'battery': v['b']['cost']}
+    cost = {'panel': v['p']['cost'], 'frame': frames['cost'] / n, **{k: b['cost'] for k, b in boards.items()}, 'inverter': v['i']['cost'], 'battery': v['b']['cost'],
+            'relay': solar_parts.worth(v, solar_parts.RELAY, 650)[0], 'meter': solar_parts.worth(v, '+'.join([solar_parts.METER] + [solar_parts.transformers(solar_parts.rated(1.25 * total))[-1]] * 3), 240)[0]}
     words = {'panel': v['p']['name'], 'mount': ' и '.join(MOUNTS[m] for m in mounts), 'inverter': v['i']['name'], 'battery': v['b']['name']}
     out = []
     for key, group, name, unit, one in COSTS:

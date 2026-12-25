@@ -131,38 +131,79 @@ def frames(site, lay, v):
 
 
 # ---- electrical boards ----
+# The articles are of shop.semo.bg by their codes there; 'a+b' = several articles sold apart. Names and prices are in the database only (v['semo'], see solar_plan.CATALOG);
+# without them, and for what the shop does not sell, the cost written here is an estimate.
 STEPS = 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 320, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200
-BOXES = [(w, h, d) for w, h, d in ((400, 500, 200), (400, 600, 200), (600, 600, 200), (600, 800, 250), (800, 800, 250), (800, 1000, 300), (800, 1200, 300), (800, 1600, 400),
-                                   (1000, 1800, 400), (1200, 2000, 400), (1600, 2000, 400), (2400, 2000, 400), (3600, 2000, 400))]
+WIDE = 'BJ13037+BJ13041+BJ13039'                                      # a free standing cabinet 1200 x 2000 x 500 with its plinth and mounting plate, no side panels
+BOXES = [(400, 500, 200, 'BJ13002'), (400, 600, 200, 'BJ13031'), (600, 600, 250, 'BJ13097'), (600, 800, 250, 'BJ13096'), (800, 800, 300, 'BJ13117'), (800, 1000, 300, 'BJ13033'),
+         (800, 1200, 300, 'BJ13110'), (1000, 1200, 300, 'BJ13044'), (1000, 1400, 300, 'BJ13045'), (1200, 1400, 400, 'BJ13034'), (1200, 2000, 500, WIDE + '+BJ13038'),
+         (2400, 2000, 500, f'{WIDE}+{WIDE}+BJ13038'), (3600, 2000, 500, f'{WIDE}+{WIDE}+{WIDE}+BJ13038')]
+BREAKERS = (40, 'N111806'), (100, 'N111810'), (160, 'N111812'), (200, 'N111910'), (250, 'N111912'), (400, 'N111969'), (630, 'N111232'), (800, 'N112046')      # 4P, 36 kA
+DC_BREAKERS = (125, 'N110194'), (160, 'N110195'), (200, 'N110196'), (225, 'N110197'), (250, 'N110198')                          # 2P, 1500 V DC
+CHANGEOVER = (100, '20084'), (125, '20085'), (160, '20086'), (250, '20081'), (400, '20100'), (630, '20148')                    # 4P with motor and controller
+TRANSFORMERS = ((100, '17001'), (200, '17002'), (300, '17003'), (400, '17004'), (500, '17005'), (600, '17006'), (800, '17008'), (1000, '17019'), (1500, '17056'),
+                (2000, '17057'), (2500, '17059'))
+BLOCKS = (250, 'T8008'), (400, 'T8009')
+RELAY, METER = 'URNA0345U1', '17334'                                   # the relay is of Schrack (schrack.bg)
 
 
 def rated(amps):
     return next((s for s in STEPS if s >= amps - 1e-9), STEPS[-1])
 
 
-def breaker(amps, poles=4):
-    """(width, height, our cost) of a moulded case breaker, assumed; the usual frames 160 / 250 / 630 / 1600 A."""
-    w, h = next((s for top, s in ((160, (90, 140)), (250, (105, 170)), (630, (140, 260)), (1600, (210, 330))) if amps <= top), (300, 400))
-    return w * poles / 3, h, 45 + 0.9 * amps * poles / 3
+def pick(table, amps):
+    """(rated current, code) of the smallest article for this current; without a code when the shop has none so big."""
+    return next(((top, code) for top, code in table if top >= amps - 1e-9), (amps, ''))
 
 
-def board(key, title, count, place, items, v):
-    """items = [(mark, name, quantity, width, height, our cost for one or None = a row of its own in the list)]. Finds the enclosure and puts every piece on its place."""
-    for w, h, d in BOXES:
-        x, y, tall, spots = 40, 40, 0, []
-        for mark, _, q, iw, ih, _ in items:
-            for i in range(math.ceil(q)):
+def worth(v, code, cost):
+    """(our cost for one, is it a price of the shop)."""
+    own = [v['semo'].get(c) for c in code.split('+')]
+    return (sum(x['cost'] for x in own), True) if all(own) else (cost, False)
+
+
+def breaker(amps):
+    """(rated current, code, width, height, assumed cost, code of the motor drive, code of the undervoltage release) of a 4P moulded case breaker; the frames 160 / 250 / 630 / 1600 A."""
+    size, code = pick(BREAKERS, amps)
+    w, h, motor, release = next((s for top, s in ((160, (120, 140, 'N101411', 'N101406')), (250, (140, 170, 'N101430', 'N101425')), (630, (187, 260, 'N101484', '')),
+                                                (800, (280, 330, 'N103743', 'N103734')), (1600, (280, 330, '', ''))) if size <= top), (400, 400, '', ''))
+    return size, code, w, h, 45 + 1.2 * size, motor, release
+
+
+def setting(size, amps):
+    return f'{size} A' + (f', настроен на {amps} A' if size > amps else '')
+
+
+def transformers(amps, note=''):
+    size, code = pick(TRANSFORMERS, amps)
+    return 'TA', f'Токов трансформатор {size}/5 A, клас 0,5{note}', 3, 80, 100, 30, code
+
+
+def board(key, title, count, items, v):
+    """items = [(mark, name, quantity, width, height, our cost for one or None = a row of its own in the list, code)]; width 0 = built into another piece or on the wall of the box.
+    Finds the enclosure and puts every piece on its place."""
+    for w, h, d, box in BOXES:
+        x, y, tall, rails, spots = 40, 40, 0, 1, []
+        for mark, _, q, iw, ih, *_ in items:
+            for i in range(math.ceil(q) if iw else 0):
                 if x + iw > w - 40 and x > 40:
-                    x, y, tall = 40, y + tall + 50, 0                        # the next rail, with a cable duct above it
+                    x, y, tall, rails = 40, y + tall + 50, 0, rails + 1       # the next rail, with a cable duct above it
                 spots.append({'mark': mark + (str(i + 1) if q > 1 else ''), 'x': x, 'y': y, 'w': iw, 'h': ih})
                 x, tall = x + iw + 6, max(tall, ih)
         if y + tall + 90 <= h and max(s['x'] + s['w'] for s in spots) <= w - 20:       # 90 mm for the terminals and the glands
             break
-    rows = [{'mark': m, 'name': n, 'q': q, 'cost': c} for m, n, q, _, _, c in items]
-    rows += [{'mark': '', 'name': f'Кутия {w} x {h} x {d} mm, {place}, с монтажна плоча', 'q': 1, 'cost': 60 + 280 * w * h / 1e6},
-             {'mark': '', 'name': 'Клеми, шини, канали, щуцери и надписи', 'q': 1, 'cost': 25 + 4 * len(spots)},
-             {'mark': '', 'name': 'Сглобяване и изпитване, часа', 'q': round(2 + 0.2 * len(spots), 1), 'cost': v['rate']}]
-    return {'key': key, 'title': title, 'count': count, 'w': w, 'h': h, 'd': d, 'spots': spots, 'rows': rows, 'cost': sum(r['q'] * r['cost'] for r in rows if r['cost'])}
+    inner = (w - 80) / 1000
+    items = [*items, ('', f"Кутия {w} x {h} x {d} mm, IP{66 if h <= 1400 else 55}, метална, с монтажна плоча", 1, 0, 0, 60 + 280 * w * h / 1e6, box),
+             ('', 'DIN шина, m', math.ceil(rails * inner), 0, 0, 2, 'T26012'), ('', 'Перфориран канал 60 x 40, m', math.ceil((rails + 1) * inner + 2 * h / 1000), 0, 0, 3, 'T14008'),
+             ('', 'Редова клема 4 mm²', 2 * len(spots), 0, 0, 0.5, 'T9001'), ('', 'Шина за нула и земя, 12 отвора', 2, 0, 0, 3, 'T7002'),
+             ('', 'Вътрешни проводници, кабелни обувки и надписи', 1, 0, 0, 15 + 3 * len(spots), ''), ('', 'Сглобяване и изпитване, часа', round(2 + 0.2 * len(spots), 1), 0, 0, v['rate'], '')]
+    rows = []
+    for mark, name, q, _, _, cost, code in items:
+        cost, shop = worth(v, code, cost) if cost is not None else (None, False)
+        codes = list(dict.fromkeys(code.split('+'))) if code else []
+        rows.append({'mark': mark, 'name': name, 'q': q, 'cost': cost, 'shop': shop, 'code': ', '.join(codes), 'type': ', '.join(v['semo'][c]['name'] for c in codes) if shop else ''})
+    return {'key': key, 'title': title, 'count': count, 'w': w, 'h': h, 'd': d, 'spots': spots, 'rows': rows, 'cost': sum(r['q'] * r['cost'] for r in rows if r['cost']),
+            'shop': sum(r['q'] * r['cost'] for r in rows if r['shop'])}
 
 
 def boards(lay, v):
@@ -170,51 +211,67 @@ def boards(lay, v):
     strings, apart, inside = math.ceil(lay['n'] / v['string']), math.ceil(v['inverters']), v['batteries'] if v['inside'] else 0
     units = [(apart, v['i']['kw'])] * (apart > 0) + [(inside, v['b'].get('inverter', 0))] * (inside > 0)
     each = math.ceil(strings / (apart + inside))
-    short = 18.6 if v['p']['size'].endswith('1303') else 16.0                # A, short circuit of the 210 mm / the narrower modules
-    fuse, amps = rated(1.5 * short), lambda kw: kw * 1000 / (math.sqrt(3) * 400)
+    pairs = math.ceil(each / 2)
+    amps = lambda kw: kw * 1000 / (math.sqrt(3) * 400)
     total = rated(1.25 * amps(apart * v['i']['kw'] + v['inside']))
-    out = [board('dc_board', 'DC табло към инвертор', apart + inside, 'IP65 за открито', [
-        ('FU', f'Разединител с два предпазителя gPV {fuse} A, 1000 V DC, за един стринг', each, 36, 90, 16),
-        ('QS', 'Товаров прекъсвач DC 1000 V, 63 A, за два стринга (един MPPT)', math.ceil(each / 2), 72, 90, 38),
-        ('FV', 'Арестер DC тип 1+2, 1000 V, за един MPPT', math.ceil(each / 2), 54, 90, 48),
-        ('XT', 'Клема за изравняване на потенциалите 16 mm²', 1, 40, 60, 6)], v)]
+    fuse, code = (30, 'N113261') if v['p']['size'].endswith('1303') else (25, 'N113260')       # 1.5 x the short circuit of a module: 18.6 A for the 210 mm cells, 16 A for the others
+    out = [board('dc_board', 'DC табло към инвертор', apart + inside, [
+        ('FU', 'Разединител с два държача за предпазители 10x85, 1500 V DC, за един стринг', each, 40, 125, 16, 'N113250+N113250'),
+        ('', f'Патронче gPV {fuse} A, 10x85, 1500 V DC', 2 * each, 0, 0, 4, code),
+        ('QS', 'Товаров прекъсвач DC 1000 V, 63 A, 4P, за два стринга (един MPPT)', pairs, 72, 90, 80, 'N101765'),
+        ('FV', 'Арестер DC тип 1+2, 1200 V, за един MPPT', pairs, 36, 90, 65, 'N111753'),
+        ('XT', 'Клема за изравняване на потенциалите 16 mm²', 1, 40, 60, 6, 'T9015'), ('', 'Щуцер MG-16 за соларен кабел', 4 * each, 0, 0, 0.5, 'T13014')], v)]
     if v['batteries'] and not v['inside']:
-        volts = 600 if v['b']['volt'] == 'HV' else 51
-        flow = rated(1.25 * v['b']['kw'] * 1000 / volts)
-        w, h, cost = breaker(flow, 2)
-        out.append(board('dc_battery', 'DC табло към батерия', v['batteries'], 'IP65 за открито' if v['b']['outdoor'] else 'IP54', [
-            ('Q', f"Автоматичен прекъсвач DC {flow} A, {'1000' if volts > 100 else '80'} V, 2P", 1, w, h, cost * (1.8 if volts > 100 else 1)),
-            ('FU', f'Предпазител gBat {flow} A с основа', 2, 60, 150, 45),
-            ('FV', 'Арестер DC тип 2', 1, 54, 90, 55), ('KM', 'Помощен контакт и изключвателна бобина за пожарния бутон', 1, 18, 90, 35)], v))
-    w, h, cost = breaker(total)
-    lines = []
-    for i, (count, kw) in enumerate(units):
-        size = rated(1.25 * amps(kw))
-        a, b, one = breaker(size)
-        lines += [('Q' + 'AB'[i], f'Автоматичен прекъсвач {size} A, 4P, към инвертор {kw:g} kW (вход GRID)', count, a, b, one),
-                  ('R' + 'AB'[i], 'Дефектнотокова защита тип B с тороид, 300 mA', count, 54, 90, 130)]
-    out.append(board('ac_board', 'Главно AC табло', 1, 'IP54', [
-        ('Q0', f'Вход от трафопоста: автоматичен прекъсвач {total} A, 4P, с моторно задвижване', 1, w, h, cost + 380), *lines,
-        ('FV', 'Арестер AC тип 1+2, 4P, с предпазители 125 A', 1, 120, 120, 190), ('PA', f'Мрежов анализатор с три токови трансформатора {total}/5 A', 1, 96, 96, 210),
-        ('KU', 'Защита за отделяне от мрежата: напрежение, честота, ROCOF', 1, 72, 90, None), ('PW', 'Двупосочен електромер', 1, 126, 90, None),
-        ('SF', 'Прекъсвачи за собствени нужди 10 A', 4, 18, 90, 6)], v))
+        high = v['b']['volt'] == 'HV'
+        flow = rated(1.25 * v['b']['kw'] * 1000 / (600 if high else 51))
+        size, code = pick(DC_BREAKERS, flow) if high else (flow, '')
+        out.append(board('dc_battery', 'DC табло към батерия', v['batteries'], [
+            ('Q', f"Автоматичен прекъсвач DC {size} A, {'1500' if high else '80'} V, 2P", 1, 105 if flow <= 250 else 140, 170 if flow <= 250 else 260, (45 + 0.6 * flow) * (1.8 if high else 1), code),
+            ('', 'Изключвателна бобина 230 V за пожарния бутон', 1, 0, 0, 20, 'N110204' if code else ''), ('', 'Помощен контакт за състоянието', 1, 0, 0, 10, 'N110199' if code else ''),
+            ('FU', f'Предпазител gBat {flow} A с основа', 2, 60, 150, 45, ''), ('FV', f"Арестер DC тип 2, {'1200' if high else '80'} V", 1, 54, 90, 55, 'N112892' if high else ''),
+            ('', 'Щуцер MG-32', 4, 0, 0, 1, 'T13017'), ('', 'Щуцер MG-20 за управлението', 2, 0, 0, 0.5, 'T13015')], v))
+
+    def outlets(what):
+        rows = []
+        for i, (count, kw) in enumerate(units):
+            need = rated(1.25 * amps(kw))
+            size, code, w, h, cost, *_ = breaker(need)
+            rows += [('Q' + 'AB'[i], f'Автоматичен прекъсвач {setting(size, need)}, 4P, {what.format(kw=kw)}', count, w, h, cost, code)]
+            if 'GRID' in what:
+                rows += [('R' + 'AB'[i], 'Дефектнотокова защита тип B с тороид, 300 mA', count, 54, 90, 130, '')]
+        return rows
+
+    def block(current):
+        size, code = pick(BLOCKS, current)
+        return 'XB', f'Разпределителен блок {size} A, 4P' if code else f'Медни шини {current} A, 4P, с изолатори и капак', 1, 292, 185, 80 if code else 0.5 * current, code
+
+    glands = [('', 'Щуцер MG-63 за силов кабел', 2 * (apart + inside) + 2, 0, 0, 3, 'T13020'), ('', 'Щуцер MG-20 за управлението', 6, 0, 0, 0.5, 'T13015')]
+    size, code, w, h, cost, motor, release = breaker(total)
+    main = f'автоматичен прекъсвач {setting(size, total)}, 4P'
+    out.append(board('ac_board', 'Главно AC табло', 1, [
+        ('Q0', f'Вход от трафопоста: {main}', 1, w, h, cost, code), ('', 'Моторно задвижване 230 V за входния прекъсвач', 1, 0, 0, 380, motor),
+        ('', 'Минималнонапреженов изключвател 230 V, управляван от защитата', 1, 0, 0, 30, release), block(total), *outlets('към инвертор {kw:g} kW (вход GRID)'),
+        ('FV', 'Арестер AC тип 1+2, 12,5 kA, 4P', 1, 144, 90, 180, 'N103342'), ('FS', 'Разединител с предпазители 125 A пред арестера', 1, 106, 200, 15, 'DNH1160G'),
+        ('', 'Предпазител NH00 125 A', 3, 0, 0, 3, 'DNH00125'), ('PA', 'Мрежов анализатор с Modbus', 1, 96, 96, 210, 'ES200158'), transformers(total),
+        ('KU', 'Защита за отделяне от мрежата Schrack URNA0345U1', 1, 106, 90, None, RELAY), ('PW', 'Двупосочен електромер', 1, 72, 90, None, METER),
+        ('SF', 'Прекъсвач за собствени нужди C10, 10 kA', 4, 18, 90, 6, 'N100366'), *glands], v))
     if v['batteries']:
         load = rated(1.25 * amps(v['power'] if v['power'] else 1))
-        w, h, cost = breaker(load)
-        many = []
-        for i, (count, kw) in enumerate(units):
-            size = rated(1.25 * amps(kw))
-            a, b, one = breaker(size)
-            many.append(('Q' + 'AB'[i], f'Автоматичен прекъсвач {size} A, 4P, от инвертор {kw:g} kW (изход LOAD)', count, a, b, one))
-        out.append(board('ac_backup', 'Табло за резервирани консуматори', 1, 'IP54', [
-            *many, ('QM', f'Превключвател 1-0-2 с моторно задвижване {load} A: инвертори / мрежа при сервиз', 1, w * 2, h, 2 * cost + 350),
-            ('Q1', f'Изход към таблото на халето: автоматичен прекъсвач {load} A, 4P', 1, w, h, cost), ('FV', 'Арестер AC тип 2, 4P', 1, 72, 90, 70),
-            ('KN', 'Контактор за заземяване на нулата при работа без мрежа', 1, 72, 90, 60), ('HL', 'Лампи: мрежа, батерия, авария', 3, 30, 60, 5)], v))
-    w, h, cost = breaker(total)
-    out.append(board('ac_station', 'Извод в трафопоста', 1, 'IP54', [
-        ('Q', f'Автоматичен прекъсвач {total} A, 4P, със заключване', 1, w, h, cost + 60), ('TA', f'Токови трансформатори {total}/5 A, клас 0,5S', 3, 80, 100, 30),
-        ('PW', 'Място за електромера на мрежовия оператор', 1, 180, 260, 45), ('FV', 'Арестер AC тип 1+2, 4P', 1, 72, 90, 150)], v))
-    out.append(board('network', 'Табло за автоматика и комуникация', 1, 'IP54', [
-        ('SF', 'Прекъсвач 6 A', 3, 18, 90, 6), ('G1', 'Захранване 24 V DC, 5 A', 1, 60, 120, 45), ('GB', 'Непрекъсваемо захранване 24 V с батерия', 1, 100, 130, 130),
-        ('A1', 'Контролер EMS', 1, 110, 120, None), ('A2', 'Рутер 4G', 1, 60, 110, 110), ('A3', 'Комутатор, 8 порта', 1, 50, 120, 60), ('FV', 'Арестер за RS485 и LAN', 3, 18, 90, 28)], v))
+        size, code, w, h, cost, *_ = breaker(load)
+        switch, swap = pick(CHANGEOVER, load)
+        out.append(board('ac_backup', 'Табло за резервирани консуматори', 1, [
+            *outlets('от инвертор {kw:g} kW (изход LOAD)'), block(load), ('QM', f'Превключвател 1-0-2 с моторно задвижване {switch} A, 4P: инвертори / мрежа при сервиз', 1, w * 2, h, 2 * cost + 350, swap),
+            ('Q1', f'Изход към таблото на халето: автоматичен прекъсвач {setting(size, load)}, 4P', 1, w, h, cost, code), ('FV', 'Арестер AC тип 2, 20 kA, 4P', 1, 72, 90, 90, 'N103357'),
+            ('KN', 'Контактор 40 A за заземяване на нулата при работа без мрежа', 1, 72, 90, 60, '31001'), ('HL', 'Лампа зелена: мрежа, батерия', 2, 18, 90, 7, 'N102443'),
+            ('HA', 'Лампа червена: авария', 1, 18, 90, 7, 'N102433'), *glands], v))
+    size, code, w, h, cost, *_ = breaker(total)
+    out.append(board('ac_station', 'Извод в трафопоста', 1, [
+        ('Q', f'Автоматичен прекъсвач {setting(size, total)}, 4P', 1, w, h, cost, code), ('', 'Заключване на ръкохватката с катинар', 1, 0, 0, 40, ''), transformers(total),
+        ('PW', 'Място за електромера на мрежовия оператор', 1, 180, 260, 45, ''), ('FV', 'Арестер AC тип 1+2, 12,5 kA, 4P', 1, 144, 90, 180, 'N103342'),
+        ('FS', 'Разединител с предпазители 125 A пред арестера', 1, 106, 200, 15, 'DNH1160G'), ('', 'Предпазител NH00 125 A', 3, 0, 0, 3, 'DNH00125'),
+        ('', 'Щуцер MG-63 за силов кабел', 4, 0, 0, 3, 'T13020')], v))
+    out.append(board('network', 'Табло за автоматика и комуникация', 1, [
+        ('SF', 'Прекъсвач C6', 3, 18, 90, 5, 'N100094'), ('G1', 'Захранване 24 V DC, 5 A', 1, 66, 126, 60, 'T12001'), ('GB', 'Непрекъсваемо захранване 24 V с батерия', 1, 100, 130, 130, ''),
+        ('A1', 'Контролер EMS', 1, 110, 120, None, ''), ('A2', 'Рутер 4G с WiFi', 1, 83, 74, 250, 'EU210330'), ('A3', 'Комутатор, 8 порта', 1, 50, 120, 60, ''),
+        ('FV', 'Арестер за RS485 и LAN', 3, 18, 90, 28, ''), ('', 'Щуцер MG-20', 10, 0, 0, 0.5, 'T13015')], v))
     return out

@@ -126,6 +126,27 @@ def test_the_parts_of_the_frames_and_the_boards():
     assert abs(p['width'] - (150 - 2 * (8 - math.pi / 2 * 2.84))) < 1e-9
 
 
+def test_the_boards_take_the_prices_of_the_shop():
+    class Shop(dict):                                                        # sells every article for 7
+        def __missing__(self, code):
+            return {'name': 'type ' + code, 'cost': 7}
+
+        def get(self, code, default=None):
+            return self[code] if code else default
+    catalog = {**solar_plan.CATALOG, 'semo': {'kind': 'semo', 'items': Shop()}}
+    for change in ({}, {'panel': '600'}, {'batteries': 0}, {'kwp': 700}):
+        v = solar_plan.clean({**solar_plan.clean({}), **change}, catalog)
+        with open(os.path.join(FOLDER, 'plans.json')) as f:
+            r = solar_plan.build(SITE.data, json.load(f), v, catalog)
+        rows = {x['key']: x for x in r['rows']}
+        assert rows['relay']['cost'] == 7 and rows['meter']['cost'] == 28       # the meter and its three transformers
+        for b in r['boards']:
+            assert all(x['shop'] == bool(x['code']) and (not x['code'] or x['cost'] == 7 * len(x['code'].split(', ')) or 'Кутия' in x['name'] or x['mark'] == 'FU') for x in b['rows'] if x['cost'] is not None), b['title']
+            assert next(x for x in b['rows'] if 'Кутия' in x['name'])['shop'] and 0 < b['shop'] < b['cost']
+    assert not any(x['shop'] for b in plan()[1]['boards'] for x in b['rows'])     # without the prices of the shop everything is an estimate
+    assert solar_parts.breaker(320)[:2] == (400, 'N111969') and solar_parts.breaker(1000)[:2] == (1000, '')
+
+
 def test_the_money_adds_up():
     v, r = plan(markup=10, reserve=0, rows={'panel': {'q': 100, 'cost': 50}, 'nothing': {'q': 1}}, extra=[{'name': 'Ред', 'q': 2, 'cost': 10}])
     rows = {x['key'] or x['name']: x for x in r['rows']}
@@ -173,7 +194,7 @@ def test_who_sees_what():
         return [browser(who).get(u).status_code == 200 for u in urls]
     assert opened(None) == opened('guest') == opened('velev') == [False] * 5 and opened('boss') == [True] * 5
     with app.app_context():
-        db.session.add(EditableText(key='settings.velev_catalog', content=json.dumps({'models': {'secret': {**WEAK, 'name': 'Модел Х', 'cost': 4321.5}}, 'others': [{'name': 'Артикул У', 'cost': 5}]})))
+        db.session.add(EditableText(key='settings.velev_catalog', content=json.dumps({'models': {'secret': {**WEAK, 'name': 'Модел Х', 'cost': 4321.5}, 'semo': {'kind': 'semo', 'items': {'ES200158': {'name': 'Анализатор Z', 'cost': 219}}}}, 'others': [{'name': 'Артикул У', 'cost': 5}]})))
         db.session.commit()
     assert '4 321.50' in browser('boss').get('/factory3d?site=velev').get_data(as_text=True)
     body = {'save': True, 'inputs': {'markup': 37, 'battery_model': 'secret'}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'parts', 'compare', 'x']}
@@ -182,7 +203,7 @@ def test_who_sees_what():
         assert browser(who).post('/admin/velev/offer').headers['Location'].find('/admin/offers') < 0
     assert opened('velev') == [False] * 5                                    # none of them could let anybody in
     full = browser('boss').post('/admin/velev/plan', json=body).get_json()
-    assert 'Наш разход' in full['html'] and 'Артикул У' in full['html'] and 'Модел Х' in full['html'] and 'kwh' in full['fields'][0]
+    assert 'Наш разход' in full['html'] and 'Артикул У' in full['html'] and 'Анализатор Z' in full['html'] and 'Модел Х' in full['html'] and 'kwh' in full['fields'][0]
     assert opened('velev') == [True] * 5 and opened('guest') == [False] * 5
     client = browser('velev')
     seen = client.get('/velev/plan').get_json()
@@ -190,7 +211,7 @@ def test_who_sees_what():
     paper = client.get('/velev/print').get_data(as_text=True)
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):
-        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
+        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'shop.semo.bg', 'Анализатор Z', 'ES200158', 'приета цена', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
     assert all('Главно AC табло' in text and 'Носач под панела' in text and 'Сградата до реката' in text and 'Извод при' not in text for text in (seen['html'], paper))
     assert client.get('/admin/velev/parts.zip').headers.get('Content-Type') != 'application/zip'
     with zipfile.ZipFile(io.BytesIO(browser('boss').get('/admin/velev/parts.zip').data)) as z:
