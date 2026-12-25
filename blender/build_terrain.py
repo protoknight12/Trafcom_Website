@@ -1,10 +1,10 @@
-"""The mountains around the shop for /factory3d: static/hall3d/terrain.glb (mesh in the hall's metres + aerial picture) and
-static/hall3d/horizon.json (how high the skyline stands, one value per half degree of compass azimuth - the server decides with
+"""The mountains around the shop for /factory3d: sites/hall/terrain.glb (mesh in the hall's metres + aerial picture) and
+sites/hall/horizon.json (how high the skyline stands, one value per half degree of compass azimuth - the server decides with
 it when the mountain hides the sun). Run (downloads ~170 MB of elevation data into <work dir> the first time):
 
     blender -b --factory-startup -P blender/build_terrain.py -- <work dir> [office | velev]
 
-With a site the same two files for it, from its own viewpoint, next to its site.json (place and axes from there): static/hall3d/office/, sites/velev/.
+With a site the same two files for it, from its own viewpoint, next to its site.json (place and axes from there): sites/office/, sites/velev/.
 
 Open data, credited on the map: Copernicus GLO-30 elevation (ESA / Airbus) and EOxCloudless 2016 imagery (EOX, CC BY 4.0).
 Checked 2026-12-22 against Google Earth's skyline seen from the roof: 0.2 deg east-south, 0.6 deg south-west (rms)."""
@@ -25,10 +25,9 @@ KY = math.radians(R)
 KX = KY * math.cos(math.radians(LAT))
 R0, GROW, RINGS, SPOKES = 60, 1.04, 135, 360         # polar grid: ring i at R0 * GROW^i metres (the last ~11.5 km); the page knows these too
 HALF = 12000                                         # half side of the picture, metres
-OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d')
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sites', 'office' if 'office' in sys.argv else 'velev' if 'velev' in sys.argv else 'hall')
 FLAT, SINK, STREET, EYE = (200, 340), 0.6, None, 6         # the hall's yard is flat; the panels lie ~6 m above the ground
 if 'office' in sys.argv or 'velev' in sys.argv:      # the office stands on a slope: the relief starts right at the plot, heights count from the street
-    OUT = os.path.join(OUT, 'office') if 'office' in sys.argv else os.path.join(os.path.dirname(os.path.dirname(OUT)), 'sites', 'velev')
     with open(os.path.join(OUT, 'site.json'), encoding='utf-8') as _f:
         _s = json.load(_f)
     LAT, LON, HALL_AZ, (CX, CZ), STREET = _s['lat'], _s['lon'], _s['az'], _s['centre'], _s['street_m']

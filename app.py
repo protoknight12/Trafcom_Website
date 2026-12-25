@@ -38,6 +38,7 @@ import smartlogger
 import solar_parts
 import solar_plan
 import solar_site
+import solar_views
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, send_file, g, session, has_request_context, has_app_context, abort, Response
 from openpyxl import Workbook
 from flask_sqlalchemy import SQLAlchemy
@@ -10311,7 +10312,7 @@ def _hall_page(initial):
 def factory3d():
     """3D model of the hall (layout in HallMachine), for employees; a client is sent to their solar project, if they have one.
     A machine linked to a ServiceMachineCard shows that card on click; admins get the editor and roof tabs and the full machine information on the same page.
-    ?site=office = the company's office with its own solar installation (static/hall3d/office/site.json); nothing of it is mixed with the hall.
+    ?site=office = the company's office with its own solar installation (sites/office/site.json); nothing of it is mixed with the hall.
     ?site=velev = the planned installation ВЕЛЕВ (sites/velev/), for admins and the users they let in (velev_show())."""
     if not current_user.is_employee and request.args.get('site') != 'velev' and velev_show() is not None:
         return redirect(url_for('factory3d', site='velev'))
@@ -10328,7 +10329,8 @@ def factory3d():
     return _hall_page('3d')
 
 
-_OFFICE_ROOF_KEY = 'settings.office_roof'      # EditableText: the edits of /admin/office-roof as JSON, see solar_site.Site
+SITES_DIR = os.path.join(app.root_path, 'sites')     # hall, office, velev: the 3D models and what belongs to them; outside static/, see site_file()
+_OFFICE_ROOF_KEY = 'settings.office_roof'     # EditableText: the edits of /admin/office-roof as JSON, see solar_site.Site
 
 
 def _office():
@@ -10338,19 +10340,24 @@ def _office():
 
 @lru_cache(maxsize=4)
 def _office_site(changes):
-    return solar_site.Site(os.path.join(app.static_folder, 'hall3d', 'office', 'site.json'), json.loads(changes))
+    return solar_site.Site(os.path.join(SITES_DIR, 'office', 'site.json'), json.loads(changes))
+
+
+def _site_open(site):
+    """Whether the current user may see this place: the company's own buildings are for its employees."""
+    return velev_show() is not None if site == 'velev' else current_user.is_employee
 
 
 def _sun_site():
-    """The place of ?site=, 403 when the current user may not see it: the company's own buildings are for its employees."""
+    """The place of ?site=, 403 when the current user may not see it."""
     site = request.args.get('site')
-    if (velev_show() is None) if site == 'velev' else not current_user.is_employee:
+    if not _site_open(site):
         abort(403)
     return site if site in ('office', 'velev') else 'hall'
 
 
-# ВЕЛЕВ: a planned installation on another company's building. Its files are outside static/, because only admins and chosen users may see them.
-VELEV_DIR = os.path.join(app.root_path, 'sites', 'velev')
+# ВЕЛЕВ: a planned installation on another company's building, for admins and chosen users.
+VELEV_DIR = os.path.join(SITES_DIR, 'velev')
 _VELEV_KEY = 'settings.velev_plan'             # EditableText: {inputs of solar_plan, viewers: [user id], show: [keys of solar_plan.SHOW]}
 
 
@@ -10386,7 +10393,7 @@ def velev_show():
 # All that a solar client can open. An allowlist: a new route stays closed to them until it is added here.
 SOLAR_CLIENT_ENDPOINTS = {'static', 'favicon', 'set_language', 'login', 'logout', 'verify_email', 'account', 'account_update_name', 'account_update_email',
                           'account_update_password', 'account_resend_verification', 'account_2fa_setup', 'account_2fa_disable',
-                          'factory3d', 'api_hall_sun', 'api_hall_sun_year', 'velev_plan', 'velev_print', 'velev_file'}
+                          'factory3d', 'api_hall_sun', 'api_hall_sun_year', 'velev_plan', 'velev_print', 'site_file'}
 
 
 @app.before_request
@@ -10498,7 +10505,9 @@ def velev_print():
     saved = _velev_saved()
     show = set(saved['show'])
     r, html = _velev_result(saved['inputs'], show, table='doc-table')
-    return render_template('velev_print.html', site=_velev(), show=show, html=Markup(html), title=_velev_title(r), active_page='factory3d')
+    with open(os.path.join(VELEV_DIR, 'site.json'), encoding='utf-8') as f:
+        drawings = solar_views.views(json.load(f), r['layout'])
+    return render_template('velev_print.html', site=_velev(), show=show, html=Markup(html), drawings=drawings, module=r['v']['p'], size=r['layout']['parts'][0][0]['size'],title=_velev_title(r), active_page='factory3d')
 
 
 @app.route('/admin/velev/offer', methods=['POST'])
@@ -10528,15 +10537,15 @@ def _velev():
     return solar_site.Site(os.path.join(VELEV_DIR, 'site.json')).page()
 
 
-@app.route('/velev/file/<name>')
+@app.route('/site-file/<any(hall, office, velev):site>/<name>')
 @login_required
-def velev_file(name):
-    """The 3D files (made by blender/build_velev.py and build_terrain.py)."""
-    if velev_show() is None:
+def site_file(site, name):
+    """The 3D files of a place (made by blender/build_*.py), only for who may see it. They are not in static/, which nginx gives to anybody."""
+    if not _site_open(site):
         abort(403)
-    if name not in ('velev.glb', 'terrain.glb'):
+    if name not in (f'{site}.glb', 'terrain.glb'):
         abort(404)
-    return send_from_directory(VELEV_DIR, name)
+    return send_from_directory(os.path.join(SITES_DIR, site), name)
 
 
 @app.route('/admin/hall')
@@ -34062,11 +34071,10 @@ def _sun_at_local(local):
 @lru_cache(maxsize=4)
 def _horizon(site='hall'):
     """Height of the mountain skyline seen from the roof, degrees, one value per half degree of azimuth from north
-    (static/hall3d/horizon.json, the office's in static/hall3d/office/, ВЕЛЕВ's in sites/velev/; made with the 3D map's mountains by blender/build_terrain.py).
+    (sites/<site>/horizon.json; made with the 3D map's mountains by blender/build_terrain.py).
     No file = a flat horizon."""
     try:
-        folder = VELEV_DIR if site == 'velev' else os.path.join(app.static_folder, 'hall3d', 'office' if site == 'office' else '')
-        with open(os.path.join(folder, 'horizon.json'), encoding='utf-8') as f:
+        with open(os.path.join(SITES_DIR, site, 'horizon.json'), encoding='utf-8') as f:
             return json.load(f)
     except (OSError, ValueError):
         return [0.0] * 720

@@ -1260,7 +1260,7 @@ load(); setInterval(() => { if (now && !document.hidden) load(); }, 60000);
 new ResizeObserver(() => drawSunYear($('rsYear'), YEAR, date, Number($('rsMin').value))).observe($('roofSunbar'));
 fetch("{{ url_for('api_hall_sun_year') }}").then(r => r.json()).then(d => { YEAR = d.weeks; drawSunYear($('rsYear'), YEAR, date, Number($('rsMin').value)); }).catch(() => { });
 // without the relief the page still knows from the server when the sun is behind the mountain, only not panel by panel
-loadGltf("{{ url_for('static', filename='hall3d/terrain.glb') }}").then(g => { MOUNT = terrain(g).userData.blocked; if (DAY.length) show(Number($('rsMin').value)); }).catch(e => console.warn('terrain:', e));
+loadGltf("{{ url_for('site_file', site='hall', name='terrain.glb') }}").then(g => { MOUNT = terrain(g).userData.blocked; if (DAY.length) show(Number($('rsMin').value)); }).catch(e => console.warn('terrain:', e));
 </script>
 {% endif %}
 </body>

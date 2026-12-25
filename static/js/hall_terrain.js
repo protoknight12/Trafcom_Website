@@ -1,4 +1,4 @@
-// The mountains around the hall (static/hall3d/terrain.glb, made by blender/build_terrain.py). The mesh is a polar grid around the
+// The mountains around the hall (sites/hall/terrain.glb, made by blender/build_terrain.py). The mesh is a polar grid around the
 // hall - ring i at R0 * 1.04^i metres, one spoke per degree - so the height anywhere is a lookup in H (blocked(), and the same table as
 // a texture for the shader, which lights the slopes and lets the mountains throw shadows on each other and on the valley). The shadow on
 // the yard, the building and the panels is the scene's ordinary shadow map: the mesh is a caster like everything else.

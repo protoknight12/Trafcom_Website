@@ -23,7 +23,13 @@
     <thead><tr><td>{% include 'partials/doc_header.html' %}</td></tr></thead>
     <tbody><tr><td class="doc-body">
     <div class="doc-titlebar"><div><div class="doc-title">{{ 'Бизнес план' if 'business' in show else 'Проект' }}</div><div class="doc-subtitle">{{ title }}</div></div></div>
-    {% if show %}{{ html }}{% else %}<p>Няма отметнати раздели.</p>{% endif %}
+    {% if show %}
+    <h3>Изометричен изглед</h3>
+    {{ drawings.iso|safe }}
+    {% for plan in drawings.plans %}<div style="break-inside:avoid"><h3>Изглед отгоре{{ '' if loop.length == 1 else ' ' ~ loop.index }}: разпределение на панелите</h3>
+    {{ plan|safe }}</div>{% endfor %}
+    <p>Панел {{ module.name }}, {{ '%.3f × %.3f'|format(size|max, size|min)|replace('.', ',') }} m. „С“ е посоката север, линията по дължината е билото, оранжевото е транспортьор или комин на покрива. Размерите са по предварителния модел.</p>
+    {{ html }}{% else %}<p>Няма отметнати раздели.</p>{% endif %}
     <div class="doc-notes"><p>Модел: {{ site.assumed|join('; ') }}.</p></div>
     </td></tr></tbody>
 </table></div>

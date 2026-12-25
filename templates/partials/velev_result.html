@@ -28,6 +28,12 @@
 {% if 'business' in show %}<div class="vc-scroll"><table class="{{ table }}"><tr><th>Батерия, kWh</th><th class="num">Брой</th><th class="num">Без ток и слънце, ч</th><th class="num">Цикли/г.</th><th class="num">Полза първа година, €</th><th class="num">Инвестиция, €</th><th class="num">Изплащане</th><th class="num">Нетна настояща стойност, €</th></tr>
 {% for s in r.sizes %}<tr{% if s.on %} class="on"{% endif %}><td>{{ n(s.size) }}{{ ' (избрана)' if s.on else '' }}{{ ' ★ най-изгодна' if s.best else '' }}</td><td class="num">{{ s.count }}</td><td class="num">{{ n(s.backup.night, 1) if s.backup else '—' }}</td><td class="num">{{ n(s.cycles) }}</td><td class="num">{{ n(s.saved) }}</td><td class="num">{{ n(s.capex) }}</td><td class="num">{{ years(s.payback) }}</td><td class="num">{{ n(s.npv) }}</td></tr>{% endfor %}</table></div>{% endif %}
 {% endif %}
+{% if edit and r.market %}
+<h3>Борсови цени, €/MWh</h3>
+<div class="vc-scroll"><table class="{{ table }}"><tr><th>Месец</th><th class="num">Средна</th><th class="num">9-17 ч</th><th class="num">17-23 ч</th><th class="num">23-9 ч</th></tr>
+{% for row in r.market %}<tr{% if loop.last %} class="on"{% endif %}><td>{{ 'Година' if loop.last else loop.index }}</td>{% for x in row %}<td class="num">{{ n(x) }}</td>{% endfor %}</tr>{% endfor %}</table></div>
+<p>{{ v.market_name }}. Вижда се само от администратор.</p>
+{% endif %}
 {% if 'equipment' in show or 'prices' in show %}
 {% set priced = 'prices' in show %}
 <h3>Материали и труд</h3>
@@ -59,6 +65,6 @@
 <div class="vc-scroll"><table class="{{ table }}"><tr><th>Година</th><th class="num">Полза, €</th><th class="num">Поддръжка, €</th><th class="num">Подмяна, €</th>{% if f.debt %}<th class="num">Вноски, €</th>{% endif %}<th class="num">Нетно, €</th><th class="num">Натрупано{{ ' без кредита' if f.debt else '' }}, €</th></tr>
 <tr><td>0</td><td></td><td></td><td></td>{% if f.debt %}<td></td>{% endif %}<td class="num">{{ n(f.debt - f.own) }}</td><td class="num">{{ n(-f.own) }}</td></tr>
 {% for y in f.years %}<tr><td>{{ y.year }}</td><td class="num">{{ n(y.income) }}</td><td class="num">{{ n(y.keep) }}</td><td class="num">{{ n(y.swap) if y.swap else '' }}</td>{% if f.debt %}<td class="num">{{ n(y.loan) if y.loan else '' }}</td>{% endif %}<td class="num">{{ n(y.net) }}</td><td class="num">{{ n(y.total) }}</td></tr>{% endfor %}</table></div>
-<p><b>Приети стойности:</b> потребление {{ n(v.load) }} MWh на година, {{ v.days }} работни дни, смяна {{ v.shift_from }}-{{ v.shift_to }} ч; борсова цена {{ n(v.price_noon, 3) }} / {{ n(v.price_evening, 3) }} / {{ n(v.price_night, 3) }} €/kWh за 9-17, 17-23 и 23-9 ч; мрежа и такси {{ n(v.grid_fee, 3) }} €/kWh; поскъпване на тока {{ n(v.growth, 1) }} % и дисконт {{ n(v.discount, 1) }} % годишно.
+<p><b>Приети стойности:</b> потребление {{ n(v.load) }} MWh на година, {{ v.days }} работни дни, смяна {{ v.shift_from }}-{{ v.shift_to }} ч; борсова цена {% if r.market %}по месеци и часове от докладите на БНЕБ{% else %}{{ n(v.price_noon, 3) }} / {{ n(v.price_evening, 3) }} / {{ n(v.price_night, 3) }} €/kWh за 9-17, 17-23 и 23-9 ч{% endif %}; мрежа и такси {{ n(v.grid_fee, 3) }} €/kWh; поскъпване на тока {{ n(v.growth, 1) }} % и дисконт {{ n(v.discount, 1) }} % годишно.
     Всички суми са в евро без ДДС и преди данък печалба. Сметката е прогноза, не гаранция; окончателните стойности идват след оглед, фактури за ток и становище за присъединяване.</p>
 {% endif %}

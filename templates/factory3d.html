@@ -236,9 +236,9 @@ scene.add(sun, sun.target);
 
 // realistic models (Blender, hall.glb), reflections of a workshop (env.hdr) and floor photos; whatever has not arrived in 8 s is left out - the scene
 // is then built with the simple models / plain colours (they are cached for the next visit)
-const HALL3D = { glb: "{{ url_for('static', filename='hall3d/hall.glb') }}", env: "{{ url_for('static', filename='hall3d/env.hdr') }}", floor: "{{ url_for('static', filename='hall3d/floor_color.jpg') }}",
+const HALL3D = { glb: "{{ url_for('site_file', site='hall', name='hall.glb') }}", env: "{{ url_for('static', filename='hall3d/env.hdr') }}", floor: "{{ url_for('static', filename='hall3d/floor_color.jpg') }}",
                  floorN: "{{ url_for('static', filename='hall3d/floor_normal.jpg') }}", floorR: "{{ url_for('static', filename='hall3d/floor_rough.jpg') }}", ground: "{{ url_for('static', filename='hall3d/ground_color.jpg') }}",
-                 terrain: "{{ url_for('static', filename='hall3d/terrain.glb') }}" };
+                 terrain: "{{ url_for('site_file', site='hall', name='terrain.glb') }}" };
 const PHOTO = {};                          // floor / floorN / floorR / ground textures that loaded
 {
     const wait = document.createElement('div');

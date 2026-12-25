@@ -146,7 +146,7 @@ function yard(height) {                    // the sloping plot, running into the
     const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map, color: new THREE.Color(1.75, 1.6, 1.15), roughness: 1, side: THREE.DoubleSide })); m.receiveShadow = true; scene.add(m); YARD = m; lawn();
 }
 const files = [
-    loadGltf("{{ url_for('velev_file', name='velev.glb') if place == 'velev' else url_for('static', filename='hall3d/office/office.glb') }}").then(g => {
+    loadGltf("{{ url_for('site_file', site=place, name=place ~ '.glb') }}").then(g => {
         g.scene.traverse(o => { if (!o.isMesh) return; o.castShadow = o.receiveShadow = true;
             const name = (o.name + ' ' + (o.parent ? o.parent.name : ''));
             if (/Земя|Прозорец/.test(name)) { o.castShadow = false; return; }
@@ -156,7 +156,7 @@ const files = [
             o.userData.shade = /Комин/.test(name) ? 'chimney' : /Съсед/.test(name) ? 'block' : 'roof'; CASTERS.push(o); });
         scene.add(g.scene);
     }),
-    loadGltf("{{ url_for('velev_file', name='terrain.glb') if place == 'velev' else url_for('static', filename='hall3d/office/terrain.glb') }}").then(g => { TERRAIN = terrain(g, CX, CZ); scene.add(TERRAIN); if (!SITE.flat) yard(TERRAIN.userData.height); }),
+    loadGltf("{{ url_for('site_file', site=place, name='terrain.glb') }}").then(g => { TERRAIN = terrain(g, CX, CZ); scene.add(TERRAIN); if (!SITE.flat) yard(TERRAIN.userData.height); }),
     new RGBELoader().loadAsync("{{ url_for('static', filename='hall3d/env.hdr') }}").then(t => { const pm = new THREE.PMREMGenerator(renderer); t.mapping = THREE.EquirectangularReflectionMapping; scene.environment = pm.fromEquirectangular(t).texture; t.dispose(); pm.dispose(); }),
 ];
 Promise.allSettled(files.map(p => p.catch(e => { console.warn('office3d:', e); throw e; }))).then(r => {

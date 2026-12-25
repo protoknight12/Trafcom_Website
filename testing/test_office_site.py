@@ -1,4 +1,4 @@
-"""The office (Офис на Трафком ООД): its site data (static/hall3d/office/site.json, solar_site.py) and the Blender model made from it
+"""The office (Офис на Трафком ООД): its site data (sites/office/site.json, solar_site.py) and the Blender model made from it
 (blender/build_office.py) belong together: after a change of site.json the model has to be exported again."""
 import json
 import os
@@ -17,7 +17,7 @@ import solar_site
 from app import OfficeSolarAlarm, OfficeSolarDay, OfficeSolarReading, SolarDay, User, _office_days_tick, _office_history_tick, _office_live, _office_live_tick, _office_log_sections, _office_months, \
     _office_solar_tick, _office_wait, _horizon, _sun_lit_periods, app, db
 
-OFFICE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static', 'hall3d', 'office')
+OFFICE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sites', 'office')
 site = solar_site.Site(os.path.join(OFFICE, 'site.json'))
 
 
@@ -70,8 +70,8 @@ def test_page_and_sun_are_separate_from_the_hall():
     with browser.session_transaction() as s:
         s['_user_id'], s['_fresh'] = str(uid), True
     hall, office = (browser.get('/factory3d' + q).get_data(as_text=True) for q in ('', '?site=office'))
-    assert 'site=office' in hall and 'hall3d/hall.glb' in hall and 'office/office.glb' not in hall
-    assert 'Офис на Трафком ООД' in office and 'office/office.glb' in office and 'hall3d/hall.glb' not in office and '"B1-2-9"' in office
+    assert 'site=office' in hall and 'site-file/hall/hall.glb' in hall and 'site-file/office/office.glb' not in hall
+    assert 'Офис на Трафком ООД' in office and 'site-file/office/office.glb' in office and 'site-file/hall/hall.glb' not in office and '"B1-2-9"' in office
     a, b = (browser.get('/api/hall/sun?date=2026-12-22' + q).get_json() for q in ('', '&site=office'))
     assert a['day'][72]['alt'] == b['day'][72]['alt'] and a['day'][72]['hz'] > b['day'][72]['hz'] > 5       # one sun, two skylines
     assert _horizon() != _horizon('office') and a['lit'] != b['lit'] and a['lit'] == [list(p) for p in _sun_lit_periods(datetime(2026, 12, 22))[1]]

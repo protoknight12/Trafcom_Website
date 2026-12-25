@@ -1,4 +1,4 @@
-"""Builds static/hall3d/hall.glb - every model of the /factory3d page in one Draco-compressed file.
+"""Builds sites/hall/hall.glb - every model of the /factory3d page in one Draco-compressed file.
 
     blender -b --factory-startup -P blender/build_hall_models.py [-- machine_shop_02_1k.hdr]
 
@@ -89,7 +89,7 @@ def main():
     bpy.ops.object.select_all(action='DESELECT')
     for o in obs:
         o.select_set(True)
-    path = os.path.join(OUT, 'hall.glb')
+    path = os.path.join(os.path.dirname(HERE), 'sites', 'hall', 'hall.glb')     # not in static/: only employees may load it
     bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_extras=True, export_yup=True,
                               export_image_format='JPEG', export_jpeg_quality=80, export_animations=False,
                               export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=6)

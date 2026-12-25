@@ -13,6 +13,8 @@ import solar_parts
 # id: what can be chosen. The real models with the supplier's prices are in the database only (app.py: _velev_catalog); these are the examples without them.
 # panel: watts, size = the key in plans.json; inverter: kw, volt = its battery side, phases; battery: kwh usable, kw, volt, outdoor, inverter = kW of the inverters inside
 # 'semo': {'kind': 'semo', 'items': {code: {name, cost}}} = the articles for the boards (solar_parts.py) with the prices of shop.semo.bg, the relay of schrack.bg
+# 'market': {'kind': 'market', 'name', 'hours': [month][clock hour in Bulgaria] €/MWh} = the prices of the exchange (the charts in the monthly reports of ibex.bg,
+# whose hours are CET); the exchange keeps the rights on its data, so they are in the database only
 CATALOG = {
     '720': {'kind': 'panel', 'name': '720 Wp', 'cost': 93.6, 'watts': 720, 'size': '2384x1303'},
     '600': {'kind': 'panel', 'name': '600 Wp', 'cost': 78, 'watts': 600, 'size': '2382x1134'},
@@ -41,6 +43,7 @@ FIELDS = {
     'shift_from': (8, 0, 23, 'Начало на смяната', 'ч', 'Потребление'),
     'shift_to': (17, 1, 24, 'Край на смяната', 'ч', 'Потребление'),
     'base': (15, 0, 100, 'Дял, който работи денонощно', '%', 'Потребление'),
+    'market': ('own', {'own': 'трите цени отдолу'}, None, 'Борсови цени', '', 'Ток'),
     'price_noon': (0.06, -0.5, 2, 'Борсова цена 9-17 ч', '€/kWh', 'Ток'),
     'price_evening': (0.18, -0.5, 2, 'Борсова цена 17-23 ч', '€/kWh', 'Ток'),
     'price_night': (0.11, -0.5, 2, 'Борсова цена 23-9 ч', '€/kWh', 'Ток'),
@@ -82,7 +85,11 @@ def fields(catalog):
     """FIELDS with the choices of the catalogue; the labels have our prices, so they are for the admins."""
     def label(m):
         return f"{m['name']} - {m['cost']:,.2f} €".replace(',', ' ').replace('.00 €', ' €') + (f" ({m['cost'] / m['watts']:.3f} €/Wp)" if m['kind'] == 'panel' else f" ({m['cost'] / m['kwh']:.0f} €/kWh)" if m['kind'] == 'battery' else '')
-    return {k: (f[0], {i: label(m) for i, m in catalog.items() if m['kind'] == CHOSEN[k]}, *f[2:]) if k in CHOSEN else f for k, f in FIELDS.items()}
+    out = {k: (f[0], {i: label(m) for i, m in catalog.items() if m['kind'] == CHOSEN[k]}, *f[2:]) if k in CHOSEN else f for k, f in FIELDS.items()}
+    if 'market' in catalog:                    # the exchange's prices come first when we have them
+        f = FIELDS['market']
+        out['market'] = ('month', {'month': catalog['market']['name'], **f[1]}, *f[2:])
+    return out
 
 
 def chosen(v, catalog):
@@ -92,7 +99,7 @@ def chosen(v, catalog):
     work = float(demand(v)[0][v['shift_from']]) * v['critical'] / 100 if v['batteries'] else 0
     count = max(0 if inside else 1, math.ceil((max(v['kwp'] / 1.3, work) - inside) / i['kw'] - 1e-9))
     count = v['rows'].get('inverter', {}).get('q', count)
-    return {**v, 'semo': catalog.get('semo', {}).get('items', {}), 'p': p, 'i': i, 'b': b, 'inverters': count, 'inside': inside, 'battery': v['batteries'] * b['kwh'], 'power': min(v['batteries'] * b['kw'], count * i['kw'] + inside)}
+    return {**v, 'semo': catalog.get('semo', {}).get('items', {}), 'hours': catalog['market']['hours'] if v['market'] == 'month' else None, 'market_name': catalog.get('market', {}).get('name'), 'p': p, 'i': i, 'b': b, 'inverters': count, 'inside': inside, 'battery': v['batteries'] * b['kwh'], 'power': min(v['batteries'] * b['kw'], count * i['kw'] + inside)}
 
 
 def warnings(v):
@@ -177,9 +184,18 @@ MONTH_DAYS = np.array([31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
 
 
 def prices(v):
-    """(buy, sell) for each hour of the day."""
-    market = np.array([v['price_noon'] if 9 <= h < 17 else v['price_evening'] if 17 <= h < 23 else v['price_night'] for h in range(24)])
+    """(buy, sell) in [month][hour of the day], €/kWh."""
+    market = np.array(v['hours']) / 1000 if v['hours'] else np.array([[v['price_noon'] if 9 <= h < 17 else v['price_evening'] if 17 <= h < 23 else v['price_night'] for h in range(24)]] * 12)
     return market + v['grid_fee'], np.minimum(market - v['sell_fee'], market + v['grid_fee'])
+
+
+def market_table(v):
+    """[(average, 9-17, 17-23, 23-9)] of the exchange's prices for every month and then for the year, €/MWh; None with the three typed prices."""
+    if not v['hours']:
+        return None
+    hours = np.array(v['hours'])
+    hours = np.vstack([hours, np.average(hours, axis=0, weights=MONTH_DAYS)])
+    return [[float(x.mean()) for x in (row, row[9:17], row[17:23], np.roll(row, 1)[:10])] for row in hours]
 
 
 def demand(v):
@@ -192,9 +208,9 @@ def demand(v):
 
 def flows(made, v, size, power):
     """A year with a battery of `size` kWh: every kind of day is run from 6:00 to 6:00 with the cheapest use of the battery (it starts and ends empty)."""
-    buy, sell = prices(v)
     use = demand(v)
     kinds = made.shape[1]
+    buy, sell = (p.repeat(2 * kinds, 0) for p in prices(v))                            # a row for every kind of day, like `sun` and `load`
     sun = np.repeat(made.reshape(-1, 24), 2, axis=0)                                   # each day once as a working day, once as a day off
     load = np.tile(use, (12 * kinds, 1))
     days = np.outer(np.repeat(MONTH_DAYS / kinds, kinds), [v['days'] / 7, 1 - v['days'] / 7]).ravel()
@@ -209,8 +225,8 @@ def flows(made, v, size, power):
         """(cost, bought, sold, thrown away) for each day and every move."""
         net = (load[:, h] - sun[:, h])[:, None, None] + ac[None]
         bought, over = np.maximum(net, 0), np.maximum(-net, 0)
-        sold = np.minimum(over, v['export']) if sell[h] > 0 else np.zeros_like(over)
-        cost = bought * buy[h] - sold * sell[h] + abs(ac)[None] * 0.002                # a small price on every move, so that the battery does not work for nothing
+        sold = np.where(sell[:, h, None, None] > 0, np.minimum(over, v['export']), 0)
+        cost = bought * buy[:, h, None, None] - sold * sell[:, h, None, None] + abs(ac)[None] * 0.002                # a small price on every move, so that the battery does not work for nothing
         bad = ~allowed[None] | ((ac[None] > np.maximum(sun[:, h] - load[:, h], 0)[:, None, None] + 1e-9) & (ac[None] > 0) if v['charge_grid'] == 'no' else False)
         return np.where(bad, np.inf, cost), bought, sold, over - sold
     table = [hour(h) for h in hours]
@@ -227,7 +243,7 @@ def flows(made, v, size, power):
     for h, (_, bought, sold, lost), to in zip(hours, table, reversed(choice)):
         nxt = to[row, at]
         b, s, w, m = bought[row, at, nxt], sold[row, at, nxt], lost[row, at, nxt], ac[at, nxt]
-        for key, x in (('bought', b), ('sold', s), ('lost', w), ('paid', b * buy[h]), ('earned', s * sell[h]), ('charged', np.maximum(move[at, nxt], 0))):
+        for key, x in (('bought', b), ('sold', s), ('lost', w), ('paid', b * buy[:, h]), ('earned', s * sell[:, h]), ('charged', np.maximum(move[at, nxt], 0))):
             out[key] += float((x * days).sum())
         for q, x in enumerate((sun[:, h], load[:, h], -m, b - s)):
             picture[q, h] = np.average(x[working], weights=days[working])
@@ -502,5 +518,5 @@ def build(site, plans, v, catalog=CATALOG):
     months = by_month(lay)
     parts = solar_parts.frames(site, lay, v)
     weak = [f'{name}: {value:.1f} при допустими {limit:.1f} {unit}. Конструкцията трябва да се усили.' for name, value, limit, unit in parts['checks'] if value > limit]
-    return {'v': v, 'warnings': warnings(v) + weak, 'frames': parts, 'boards': solar_parts.boards(lay, v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'], 'compare': compare(site, plans, v, catalog),
+    return {'v': v, 'market': market_table(v), 'warnings': warnings(v) + weak, 'frames': parts, 'boards': solar_parts.boards(lay, v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'], 'compare': compare(site, plans, v, catalog),
             'finance': finance(v, rows, lay['kwh'], without, with_)}

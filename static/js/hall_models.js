@@ -1,6 +1,6 @@
 // Procedural models + textures for the /factory3d hall scene. Every builder fills a THREE.Group whose
 // origin is the centre of the footprint on the floor, front = +Z; w = X extent, d = Z extent, h = height (m).
-// The realistic models come from static/hall3d/hall.glb (made in Blender, see blender/build_hall_models.py), loaded once by
+// The realistic models come from sites/hall/hall.glb (made in Blender, see blender/build_hall_models.py), loaded once by
 // loadModels(); the box-and-cylinder builders below are the fallback for a key the file does not have or when it did not load.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';

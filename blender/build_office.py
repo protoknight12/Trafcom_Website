@@ -1,9 +1,9 @@
-"""The office (Офис на Трафком ООД) as a Blender scene, from the same static/hall3d/office/site.json the pages and the expected production use:
+"""The office (Офис на Трафком ООД) as a Blender scene, from the same sites/office/site.json the pages and the expected production use:
 walls, tiled roofs, chimneys, windows, the solar modules on their places, the sloping plot with its boundary, the back yard with its retaining
 wall, the neighbouring houses and the trees in the hospital's yard across the street.
 
     blender -P blender/build_office.py                      opens it for a look (or run build() in an open Blender: it makes its own scene)
-    blender -b --factory-startup -P blender/build_office.py -- export     writes static/hall3d/office/office.glb for /factory3d
+    blender -b --factory-startup -P blender/build_office.py -- export     writes sites/office/office.glb for /factory3d
 
 The file holds the houses only: the ground is terrain.glb, and the page draws the modules itself, because it colours each by its string.
 
@@ -99,7 +99,7 @@ def prism(col, name, top, bottom, side, cap):
 
 
 def build():
-    site = solar_site.Site(os.path.join(HERE, 'static', 'hall3d', 'office', 'site.json'))
+    site = solar_site.Site(os.path.join(HERE, 'sites', 'office', 'site.json'))
     d, (g0, gx, gz) = site.data, site.data['ground']
     ground = lambda x, z: g0 + gx * x + gz * z
     old = bpy.data.scenes.get(NAME)
@@ -436,7 +436,7 @@ def export(sc):
         obs = [o for o in sc.collection.children[name].objects if part in o.name]
         with bpy.context.temp_override(scene=sc, object=obs[0], active_object=obs[0], selected_objects=obs, selected_editable_objects=obs):
             bpy.ops.object.join()
-    bpy.ops.export_scene.gltf(filepath=os.path.join(HERE, 'static', 'hall3d', 'office', 'office.glb'), export_format='GLB', use_active_scene=True,
+    bpy.ops.export_scene.gltf(filepath=os.path.join(HERE, 'sites', 'office', 'office.glb'), export_format='GLB', use_active_scene=True,
                               export_yup=True, export_image_format='AUTO', export_draco_mesh_compression_enable=True)
 
 

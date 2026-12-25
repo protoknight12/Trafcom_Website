@@ -1,5 +1,5 @@
 """
-A second place with solar panels: the office (static/hall3d/office/site.json). Flask-free. The light and the module physics are solar.py's; only
+A second place with solar panels: the office (sites/office/site.json). Flask-free. The light and the module physics are solar.py's; only
 the geometry is the site's own: roofs of any shape and direction, modules in fields, shade from its own roofs and chimneys, the lattice mast and the trees across
 the street. The hall is not touched.
 

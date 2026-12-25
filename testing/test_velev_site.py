@@ -17,6 +17,7 @@ from flask import url_for
 import solar_parts
 import solar_plan
 import solar_site
+import solar_views
 from app import SOLAR_CLIENT_ENDPOINTS, EditableText, Offer, User, _horizon, _velev_catalog, _velev_plans, app, db
 
 FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sites', 'velev')
@@ -76,6 +77,44 @@ def test_the_electricity_adds_up():
     sun_only = plan(charge_grid='no', load=2000)[1]['with']
     assert sun_only['charged'] < r['with']['charged']
     assert plan(export=0, batteries=0)[1]['without']['sold'] == 0
+
+
+def test_the_prices_of_the_exchange():
+    """Made-up prices: the real ones are in the database only."""
+    three = [60] * 9 + [40] * 8 + [180] * 6 + [60]
+    v, own = plan(price_noon=0.04, price_evening=0.18, price_night=0.06)
+    assert own['market'] is None and 'month' not in solar_plan.fields(MODELS)['market'][1]
+
+    def with_market(hours, **inputs):
+        models = {**MODELS, 'market': {'kind': 'market', 'name': 'test', 'hours': hours}}
+        w = solar_plan.clean(inputs, models)
+        with open(os.path.join(FOLDER, 'plans.json')) as f:
+            return w, solar_plan.build(SITE.data, json.load(f), w, models)
+    w, same = with_market([three] * 12)
+    assert w['market'] == 'month' and v['market'] == 'own'                  # used as soon as they are there
+    assert all(abs(same['with'][k] - own['with'][k]) < 0.01 for k in ('saved', 'bought', 'sold', 'before', 'cycles'))        # the same prices, the same money
+    assert [round(x) for x in same['market'][12]] == [round(sum(three) / 24), 40, 180, 60] and len(same['market']) == 13
+    summer = with_market([[p * (2 if m in (5, 6) else 1) for p in three] for m in range(12)], batteries=0, load=0)[1]['without']
+    plain = with_market([three] * 12, batteries=0, load=0)[1]['without']
+    assert abs(summer['sold'] - plain['sold']) < 0.01 and 1.2 < summer['earned'] / plain['earned'] < 1.9                      # dear months count only for their own sun
+    below = with_market([[-10] * 24] + [three] * 11, batteries=0, load=0)[1]['without']
+    assert below['lost'] > 0 and below['earned'] < plain['earned']           # nothing is sold below zero
+    assert with_market([three] * 12, market='own')[1]['market'] is None
+
+
+def test_the_drawings_have_every_module_on_its_roof():
+    for inputs in ({'where': 'river', 'mount': 'flush', 'kwp': 240}, {'where': 'all', 'mount': 'south', 'kwp': 900}, {'where': 'road', 'mount': 'adjust'}):
+        lay = plan(**inputs)[1]['layout']
+        d = solar_views.views(SITE.data, lay)
+        assert len(d['plans']) == len({f['building'] for f, _ in lay['parts']})
+        for drawings in ([d['iso']], d['plans']):
+            assert sum(s.count(f'fill="{solar_views.PANEL}"') for s in drawings) == lay['n']
+            for s in drawings:
+                width, high = map(float, re.search(r'viewBox="0 0 (\S+) (\S+)"', s).groups())
+                xy = [tuple(map(float, p.split(','))) for group in re.findall(r'points="([^"]+)"', s) for p in group.split()]
+                assert all(0 <= x <= width and 0 <= y <= high for x, y in xy), inputs
+        for roof, corners in solar_views.modules(SITE.data, lay):
+            assert all(y > SITE.height(roof, x, z) for x, y, z in corners)
 
 
 def test_an_outage():
@@ -190,7 +229,7 @@ def test_who_sees_what():
             with b.session_transaction() as s:
                 s['_user_id'], s['_fresh'] = str(ids[who]), True
         return b
-    urls = ['/factory3d?site=velev', '/api/hall/sun?site=velev', '/velev/file/velev.glb', '/velev/plan', '/velev/print']
+    urls = ['/factory3d?site=velev', '/api/hall/sun?site=velev', '/site-file/velev/velev.glb', '/velev/plan', '/velev/print']
 
     def opened(who):
         return [browser(who).get(u).status_code == 200 for u in urls]
@@ -211,6 +250,7 @@ def test_who_sees_what():
     seen = client.get('/velev/plan').get_json()
     page = client.get('/factory3d?site=velev').get_data(as_text=True)
     paper = client.get('/velev/print').get_data(as_text=True)
+    assert 'Изометричен изглед' in paper and 'Изглед отгоре' in paper
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):
         assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'shop.semo.bg', 'Анализатор Z', 'ES200158', 'приета цена', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
@@ -224,7 +264,7 @@ def test_who_sees_what():
     client.post('/admin/velev/plan', json={**body, 'show': list(solar_plan.SHOW)})
     assert client.get('/velev/plan').get_json() == seen                       # and the client changed nothing
     assert client.get('/factory3d').headers['Location'].endswith('site=velev') and browser('guest').get('/factory3d').status_code == 403
-    assert browser('boss').get('/velev/file/site.json').status_code == 404
+    assert browser('boss').get('/site-file/velev/site.json').status_code == 404
     assert _horizon('velev') != _horizon('office') and len(_horizon('velev')) == 720
     assert browser('boss').post('/admin/velev/offer').status_code == 302
     with app.app_context():
@@ -250,6 +290,11 @@ def test_the_role_of_a_solar_client():
     sunny, shopper, chief = (browsers[k] for k in ('sunny', 'shopper', 'chief'))
     for url in ('/factory3d', '/factory3d?site=office', '/api/hall/sun', '/api/hall/sun?site=office', '/api/hall/sun/year?site=x'):
         assert {k: b.get(url).status_code for k, b in browsers.items()} == {'sunny': 403, 'shopper': 403, 'welder': 200, 'tester': 200, 'chief': 200}, url
+    for url in ('/site-file/hall/hall.glb', '/site-file/hall/terrain.glb', '/site-file/office/office.glb', '/site-file/office/terrain.glb'):
+        assert {k: b.get(url).status_code for k, b in browsers.items()} == {'sunny': 403, 'shopper': 403, 'welder': 200, 'tester': 200, 'chief': 200}, url
+        assert app.test_client().get(url).status_code == 302, url              # without a login
+    assert chief.get('/site-file/office/site.json').status_code == chief.get('/site-file/other/terrain.glb').status_code == 404
+    assert not [f for _, _, names in os.walk(app.static_folder) for f in names if f.endswith(('.glb', '.gltf'))]      # nginx gives static/ to anybody
     assert 'href="/factory3d' not in shopper.get('/services').get_data(as_text=True) and 'href="/factory3d' in browsers['welder'].get('/services').get_data(as_text=True)
     assert sunny.get('/').headers['Location'] == '/account'                    # nobody has let them into a project yet
     assert 'Още няма проект' in sunny.get('/account').get_data(as_text=True)

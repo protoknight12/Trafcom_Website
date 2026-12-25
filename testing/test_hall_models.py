@@ -1,4 +1,4 @@
-"""The realistic /factory3d models: static/hall3d/hall.glb holds every model the page can ask for, stays small enough for a
+"""The realistic /factory3d models: sites/hall/hall.glb holds every model the page can ask for, stays small enough for a
 phone, and the web-specs data step only adds what a card does not have. Run: python -m testing.test_hall_models"""
 import json
 import os
@@ -10,10 +10,11 @@ from app import app, db, HALL_FIXTURE_MODELS, HALL_MODELS, HallMachine, ServiceM
 from migration import data_machine_web_specs
 
 HALL3D = os.path.join(app.static_folder, 'hall3d')
+SITE = os.path.join(app.root_path, 'sites', 'hall')
 
 
 def glb_dims():
-    with open(os.path.join(HALL3D, 'hall.glb'), 'rb') as f:
+    with open(os.path.join(SITE, 'hall.glb'), 'rb') as f:
         magic, _, _, length, kind = struct.unpack('<4sII I4s', f.read(20))
         assert magic == b'glTF' and kind == b'JSON'
         nodes = json.loads(f.read(length))['nodes']
@@ -31,7 +32,7 @@ def test_glb_has_every_model():
 
 
 def test_size():
-    assert sum(e.stat().st_size for e in os.scandir(HALL3D)) < 10_000_000
+    assert sum(e.stat().st_size for folder in (HALL3D, SITE) for e in os.scandir(folder)) < 10_000_000
 
 
 def test_web_specs_only_add():
