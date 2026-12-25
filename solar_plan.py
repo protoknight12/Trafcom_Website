@@ -47,7 +47,10 @@ FIELDS = {
     'price_noon': (0.06, -0.5, 2, 'Борсова цена 9-17 ч', '€/kWh', 'Ток'),
     'price_evening': (0.18, -0.5, 2, 'Борсова цена 17-23 ч', '€/kWh', 'Ток'),
     'price_night': (0.11, -0.5, 2, 'Борсова цена 23-9 ч', '€/kWh', 'Ток'),
-    'grid_fee': (0.07, 0, 1, 'Мрежа, такси и търговец при покупка', '€/kWh', 'Ток'),
+    'trader': (0, 0, 1, 'Надбавка на търговеца над цената на БНЕБ', '€/kWh', 'Ток'),
+    'grid_fee': (0.07, 0, 1, 'Пренос, достъп до ЕСО, акциз и добавки', '€/kWh', 'Ток'),
+    'access': (0, 0, 1000000, 'Такса за предоставена мощност (не намалява)', '€/г.', 'Ток'),
+    'reactive': (0, 0, 1000000, 'Спестена надбавка за реактивна енергия', '€/г.', 'Ток'),
     'sell_fee': (0.01, 0, 1, 'Удръжка на търговеца при продажба', '€/kWh', 'Ток'),
     'export': (200, 0, 5000, 'Разрешена мощност към мрежата', 'kW', 'Ток'),
     'steel': (1.1, 0, 50, 'Поцинкована ламарина', '€/kg', 'Конструкция'),
@@ -184,9 +187,10 @@ MONTH_DAYS = np.array([31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
 
 
 def prices(v):
-    """(buy, sell) in [month][hour of the day], €/kWh."""
+    """(buy, sell) in [month][hour of the day], €/kWh. The trader's addition belongs to the exchange's prices; the three typed ones are what is paid for the energy."""
     market = np.array(v['hours']) / 1000 if v['hours'] else np.array([[v['price_noon'] if 9 <= h < 17 else v['price_evening'] if 17 <= h < 23 else v['price_night'] for h in range(24)]] * 12)
-    return market + v['grid_fee'], np.minimum(market - v['sell_fee'], market + v['grid_fee'])
+    buy = market + v['grid_fee'] + (v['trader'] if v['hours'] else 0)
+    return buy, np.minimum(market - v['sell_fee'], buy)
 
 
 def market_table(v):
@@ -250,7 +254,8 @@ def flows(made, v, size, power):
         at = nxt
     out['made'], out['load'] = float((sun.sum(1) * days).sum()), float((load.sum(1) * days).sum())
     out['before'] = float(((load * buy).sum(1) * days).sum())
-    out['saved'] = out['before'] - out['paid'] + out['earned']
+    out['saved'] = out['before'] - out['paid'] + out['earned'] + v['reactive']
+    out['fees'] = [out['load'] * v['grid_fee'], out['bought'] * v['grid_fee']]           # the part of `before` and `paid` for the grid, taxes and additions
     out['cycles'] = out['charged'] / size if size else 0
     out['own'] = 1 - (out['sold'] + out['lost']) / out['made'] if out['made'] else 0     # share of the production used on site (with the battery's losses)
     out['cover'] = 1 - out['bought'] / out['load'] if out['load'] else 0

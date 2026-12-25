@@ -122,6 +122,7 @@ const LEAVES = new Set();                // the trees' materials: a little light
 let GRASS = null, YARD = null;           // the grass of the model on the plot around it, once both are here
 const lawn = () => { if (GRASS && YARD) YARD.material = GRASS; };
 let CASTERS = [...VEILS], TERRAIN = null, SHADE = null;
+let FELLED = false; const CROWNS = [];   // ВЕЛЕВ with „Дърветата: отрязани“: the drawn trees are hidden and give no shade
 
 {   // name of the place
     const c = document.createElement('canvas'); c.width = 1024; c.height = 128; const g = c.getContext('2d');
@@ -151,7 +152,7 @@ const files = [
             const name = (o.name + ' ' + (o.parent ? o.parent.name : ''));
             if (/Земя|Прозорец/.test(name)) { o.castShadow = false; return; }
             if (o.material.name === 'Терен') { GRASS = o.material; GRASS.side = THREE.DoubleSide; lawn(); }
-            if (/Дърво/.test(name)) { LEAVES.add(o.material); o.material.emissive.set(0xffffff); o.material.emissiveMap = o.material.map; o.receiveShadow = false; o.material.alphaTest = 0.4; o.material.side = THREE.DoubleSide; }
+            if (/Дърво/.test(name)) { CROWNS.push(o); o.visible = !FELLED; LEAVES.add(o.material); o.material.emissive.set(0xffffff); o.material.emissiveMap = o.material.map; o.receiveShadow = false; o.material.alphaTest = 0.4; o.material.side = THREE.DoubleSide; }
             if (/Мачта|Дърво|Двор|Трупи|Стърготини|Транспортьор|Трафопост/.test(name)) return;                  // drawn with their shadows; counted through VEILS
             o.userData.shade = /Комин/.test(name) ? 'chimney' : /Съсед/.test(name) ? 'block' : 'roof'; CASTERS.push(o); });
         scene.add(g.scene);
@@ -187,7 +188,7 @@ function applySun() {
     if (TERRAIN) TERRAIN.userData.light(v);
     SHADE = null; MODULES.forEach(m => { m.userData.shade = []; });
     if (up) {
-        SHADE = panelShade(MODULES.filter(m => m.visible), [...CASTERS, ...BLOCKERS], v, { l: M.l, w: M.w, blocked: TERRAIN && TERRAIN.userData.blocked, behind: !TERRAIN && !skyFree(), slopes: SITE.roofs.length });
+        SHADE = panelShade(MODULES.filter(m => m.visible), [...CASTERS.filter(o => !FELLED || o.userData.shade !== 'tree'), ...BLOCKERS], v, { l: M.l, w: M.w, blocked: TERRAIN && TERRAIN.userData.blocked, behind: !TERRAIN && !skyFree(), slopes: SITE.roofs.length });
     }
     const free = SHADE && SHADE.sunny;
     LEAVES.forEach(m => { m.emissiveIntensity = up ? 0.35 : 0.03; });

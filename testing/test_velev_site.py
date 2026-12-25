@@ -102,6 +102,19 @@ def test_the_prices_of_the_exchange():
     assert with_market([three] * 12, market='own')[1]['market'] is None
 
 
+def test_the_bill():
+    with open(os.path.join(FOLDER, 'plans.json')) as f:
+        plans = json.load(f)
+    models = {**MODELS, 'market': {'kind': 'market', 'name': 'test', 'hours': [[100] * 24] * 12}}
+    def year(**inputs):
+        return solar_plan.build(SITE.data, plans, solar_plan.clean({'grid_fee': 0.02, 'batteries': 0, **inputs}, models), models)['without']
+    a, b, c = year(), year(trader=0.03), year(reactive=500, access=900)
+    assert abs(a['fees'][0] - a['load'] * 0.02) < 0.01 and abs(a['fees'][1] - a['bought'] * 0.02) < 0.01
+    assert abs(b['saved'] - a['saved'] - (a['load'] - a['bought']) * 0.03) < 0.01 and abs(b['earned'] - a['earned']) < 0.01      # only what is not bought any more
+    assert abs(c['saved'] - a['saved'] - 500) < 0.01                         # the charge for the power does not change
+    assert abs(year(market='own', trader=0.03)['saved'] - year(market='own')['saved']) < 0.01
+
+
 def test_the_drawings_have_every_module_on_its_roof():
     for inputs in ({'where': 'river', 'mount': 'flush', 'kwp': 240}, {'where': 'all', 'mount': 'south', 'kwp': 900}, {'where': 'road', 'mount': 'adjust'}):
         lay = plan(**inputs)[1]['layout']
@@ -248,8 +261,10 @@ def test_who_sees_what():
     assert opened('velev') == [True] * 5 and opened('guest') == [False] * 5
     client = browser('velev')
     seen = client.get('/velev/plan').get_json()
+    assert seen['cut'] is False and browser('boss').post('/admin/velev/plan', json={'inputs': {'cut': 'yes'}}).get_json()['cut'] is True      # the 3D page fells the trees
     page = client.get('/factory3d?site=velev').get_data(as_text=True)
     paper = client.get('/velev/print').get_data(as_text=True)
+    assert ('Пренос, достъп до ЕСО' in paper) == ('Бизнес план' in paper)
     assert 'Изометричен изглед' in paper and 'Изглед отгоре' in paper
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):

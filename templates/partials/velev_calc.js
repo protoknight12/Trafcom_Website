@@ -2,6 +2,9 @@
 const HOUSE = SITE.roofs.slice(), ROOFS = Object.fromEntries(HOUSE.map(r => [r.id, r]));
 const roofY = (r, x, z) => { const [a, b, c] = r.corners[0], n = r.normal; return b - (n[0] * (x - a) + n[2] * (z - c)) / n[1]; };
 let CHOSEN = null, LEGS = null;
+const TREES = VEILS.filter(o => o.userData.shade === 'tree'), STUMPS = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.5, 0.6, 12), [0x5b4632, 0xd9b98a, 0x5b4632].map(color => new THREE.MeshStandardMaterial({ color, roughness: 1 })), TREES.length);
+TREES.forEach((o, i) => STUMPS.setMatrixAt(i, new THREE.Matrix4().makeTranslation(o.position.x, ground(o.position.x, o.position.z) + 0.3, o.position.z)));
+STUMPS.castShadow = STUMPS.receiveShadow = true; STUMPS.visible = false; scene.add(STUMPS);
 function draw(d) {
     CHOSEN = d.fields; MODULES.forEach(o => { scene.remove(o); }); MODULES.length = BLOCKERS.length = 0; SITE.roofs.length = 0; SITE.roofs.push(...HOUSE); M.watt = d.watt;
     d.fields.forEach(f => {                // drawn with the angle of the date on the slider; the shade follows it
@@ -9,6 +12,7 @@ function draw(d) {
         f.at.forEach(c => { const o = new THREE.Mesh(g, cellMat); o.position.set(...c); o.castShadow = o.receiveShadow = true; o.userData = { slope, shade: [], l: f.size[0], w: f.size[1] }; scene.add(o); MODULES.push(o);
             if (!flush) { const b = new THREE.Mesh(g, cellMat); b.position.copy(o.position); b.userData.shade = 'panels'; BLOCKERS.push(b); o.userData.twin = b; } });
     });
+    FELLED = STUMPS.visible = d.cut; CROWNS.forEach(o => { o.visible = !d.cut; });
     turn(true); $('vc-out').textContent = d.title; $('vc-result').innerHTML = d.html; applySun();
 }
 let SEASON = null;

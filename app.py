@@ -10446,7 +10446,7 @@ def _velev_answer(v, show, edit=False):
     lay = r['layout']
     fields = [{**{k: f[k] for k in ('roof', 'mount', 'tilt', 'pitch', 'size', 'down')}, 'at': [f['at'][i] for i in on],
                **({'kwh': [round(f[lay['key']][i] * lay['kw'], 1) for i in on]} if edit else {})} for f, on in lay['parts']]
-    return jsonify(fields=fields, watt=lay['kw'] * 1000, title=_velev_title(r), html=html)
+    return jsonify(fields=fields, cut=v['cut'] == 'yes', watt=lay['kw'] * 1000,title=_velev_title(r), html=html)
 
 
 @app.route('/velev/plan')
