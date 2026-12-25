@@ -50,7 +50,7 @@ from flask_limiter.util import get_remote_address
 from flask_wtf.csrf import CSRFProtect, CSRFError
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from werkzeug.exceptions import NotFound
+from werkzeug.exceptions import HTTPException, NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 import ezdxf
 from bending.unfold import unfold_section, k_factor, bd_table
@@ -12381,13 +12381,58 @@ def _totp_accept(user, code):
 def _drop_pending_2fa():
     session.pop('pending_2fa_user_id', None)
     session.pop('pending_2fa_at', None)
+    session.pop('login_next', None)
+
+
+# Never a place to land after a login (/logout would log the user straight out again).
+LAST_PAGE_SKIP = {'static', 'index', 'login', 'login_2fa', 'logout', 'register', 'forgot_password', 'reset_password',
+                  'verify_email'}
+LAST_PAGE_COOKIE = 'last_page'
+
+
+def _safe_page(url):
+    """url when it is a page of this site that can be opened with GET, else None - so never another host (open redirect),
+    and never a POST-only address (an expired session on a form submit sends that one as ?next=)."""
+    if not url or not url.startswith('/') or url[1:2] in ('/', '\\') or any(ord(c) < 32 for c in url):
+        return None
+    try:
+        path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+        endpoint, _ = app.url_map.bind('').match(path, method='GET')
+    except (HTTPException, ValueError):
+        return None
+    return None if endpoint in LAST_PAGE_SKIP else url
+
+
+def _after_login_url(user, next_url=None):
+    """Where a login lands: the page that asked for it (?next=), else the last page this user opened in this browser,
+    else the start page of the role."""
+    owner, _, last = request.cookies.get(LAST_PAGE_COOKIE, '').partition(':')
+    return (_safe_page(next_url) or (_safe_page(last) if owner == str(user.id) else None)
+            or url_for('admin_dashboard' if user.role == 'admin' else 'dashboard'))
+
+
+@app.after_request
+def _remember_last_page(response):
+    """The last page a logged-in user opened, for _after_login_url(). A cookie and not the session, because the
+    session is gone after PERMANENT_SESSION_LIFETIME. Only whole pages: no JSON, no frames, no fetch() of a page
+    (Sec-Fetch-Dest; browsers leave it out on plain http, then every HTML answer counts)."""
+    if (request.method == 'GET' and response.status_code == 200 and response.mimetype == 'text/html'
+            and request.endpoint not in LAST_PAGE_SKIP
+            and request.headers.get('Sec-Fetch-Dest', 'document') == 'document' and current_user.is_authenticated):
+        url = urllib.parse.quote(request.path)
+        query = request.query_string.decode('latin-1')
+        if query and len(url) + len(query) < 1500:   # a browser drops a cookie above 4 KB
+            url += '?' + query
+        response.set_cookie(LAST_PAGE_COOKIE, f'{current_user.id}:{url}', max_age=30 * 24 * 3600, httponly=True,
+                            samesite='Lax', secure=app.config['SESSION_COOKIE_SECURE'])
+    return response
 
 
 @app.route('/login', methods=['GET', 'POST'])
 @limiter.limit("10 per minute")
 def login():
     if current_user.is_authenticated:
-        return redirect(url_for('index'))
+        return redirect(_after_login_url(current_user, request.args.get('next')))
 
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
@@ -12401,12 +12446,11 @@ def login():
                     return redirect(url_for('login'))
                 session['pending_2fa_user_id'] = user.id
                 session['pending_2fa_at'] = time.time()
+                session['login_next'] = request.args.get('next')
                 return redirect(url_for('login_2fa'))
             session.permanent = True
             login_user(user)
-            if user.role == 'admin':
-                return redirect(url_for('admin_dashboard'))
-            return redirect(url_for('dashboard'))
+            return redirect(_after_login_url(user, request.args.get('next')))
         # Logger only, not ActivityLog: a table every bot can append to would grow without bound.
         app.logger.warning('Failed login for %r from %s', username, request.remote_addr)
         flash(gettext('Невалидно потребителско име или парола.'), 'danger')
@@ -12435,12 +12479,11 @@ def login_2fa():
     if request.method == 'POST':
         code = (request.form.get('code') or '').strip()
         if _totp_accept(user, code):
+            next_url = session.get('login_next')
             _drop_pending_2fa()
             session.permanent = True
             login_user(user)
-            if user.role == 'admin':
-                return redirect(url_for('admin_dashboard'))
-            return redirect(url_for('dashboard'))
+            return redirect(_after_login_url(user, next_url))
         app.logger.warning('Failed 2FA code for %r from %s', user.username, request.remote_addr)
         if _totp_locked(user.id, add_failure=True):
             _drop_pending_2fa()

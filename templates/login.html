@@ -64,7 +64,7 @@
         {% endif %}
         {% endwith %}
 
-        <form method="POST" action="{{ url_for('login') }}" class="admin-form{{ ' login-failed' if login_failed }}">
+        <form method="POST" action="{{ url_for('login', next=request.args.get('next')) }}" class="admin-form{{ ' login-failed' if login_failed }}">
             {% include 'partials/csrf_field.html' %}
             <div class="form-group">
                 <label for="username">{{ _('Потребителско име') }}</label>
