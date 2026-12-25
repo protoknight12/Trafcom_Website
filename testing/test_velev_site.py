@@ -139,6 +139,20 @@ def test_the_money_adds_up():
     plan(kwp=1, batteries=0, load=0), plan(kwp=900, where='all', mount='flush', panel='600')
 
 
+def test_the_two_buildings_side_by_side():
+    v, r = plan(rows={'travel': {'q': 0}, 'panel': {'q': 5}})
+    all_ = r['compare']
+    assert [(c['where'], c['full']) for c in all_] == [('road', False), ('river', False), ('road', True), ('river', True), ('all', True)]
+    road, river, *full = all_
+    assert road['n'] == river['n'] == road['want'] and full[2]['n'] == full[0]['n'] + full[1]['n'] and abs(full[2]['kwh'] - full[0]['kwh'] - full[1]['kwh']) < 1
+    for c in all_:
+        assert abs(sum(c['sums'].values()) - c['money']['capex']) < 0.01 and abs(sum(c['months']) - c['kwh']) < c['kwh'] * 0.002 and c['taken'] < c['area'] and 0 <= c['trees'] < 0.2
+        assert sum(s['n'] for s in c['sides']) == c['n'] and c['sums']['roof'] > c['n'] * 50            # the typed 5 modules belong to the chosen variant only
+    assert sum('best' in c for c in all_[:2]) == sum('best' in c for c in full) == 1
+    alone = plan(where='river', rows={'travel': {'q': 0}})[1]
+    assert abs(alone['finance']['capex'] - river['money']['capex']) < 0.01 and abs(alone['with']['saved'] - river['year']['saved']) < 0.01
+
+
 def test_who_sees_what():
     app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
     with app.app_context():
@@ -162,7 +176,7 @@ def test_who_sees_what():
         db.session.add(EditableText(key='settings.velev_catalog', content=json.dumps({'models': {'secret': {**WEAK, 'name': 'Модел Х', 'cost': 4321.5}}, 'others': [{'name': 'Артикул У', 'cost': 5}]})))
         db.session.commit()
     assert '4 321.50' in browser('boss').get('/factory3d?site=velev').get_data(as_text=True)
-    body = {'save': True, 'inputs': {'markup': 37, 'battery_model': 'secret'}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'parts', 'x']}
+    body = {'save': True, 'inputs': {'markup': 37, 'battery_model': 'secret'}, 'viewers': [ids['velev'], ids['boss']], 'show': ['yield', 'equipment', 'parts', 'compare', 'x']}
     for who in (None, 'guest', 'velev'):
         browser(who).post('/admin/velev/plan', json=body)
         assert browser(who).post('/admin/velev/offer').headers['Location'].find('/admin/offers') < 0
@@ -177,7 +191,7 @@ def test_who_sees_what():
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):
         assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
-    assert all('Главно AC табло' in text and 'Носач под панела' in text for text in (seen['html'], paper))
+    assert all('Главно AC табло' in text and 'Носач под панела' in text and 'Сградата до реката' in text and 'Извод при' not in text for text in (seen['html'], paper))
     assert client.get('/admin/velev/parts.zip').headers.get('Content-Type') != 'application/zip'
     with zipfile.ZipFile(io.BytesIO(browser('boss').get('/admin/velev/parts.zip').data)) as z:
         rail = next(k for k in z.namelist() if 'Носач' in k)

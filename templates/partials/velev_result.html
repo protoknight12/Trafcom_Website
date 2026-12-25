@@ -48,6 +48,7 @@
 {% if edit %}<p>* приета цена, не е от оферта на доставчик. Нашият разход и надценката се виждат само от администратор. Общо наш разход: {{ n(r.rows|sum(attribute='own')) }} €.</p>{% endif %}
 {% endif %}
 {% if 'parts' in show %}{% include 'partials/velev_parts.html' %}{% endif %}
+{% if 'compare' in show %}{% include 'partials/velev_compare.html' %}{% endif %}
 {% if 'total' in show or 'prices' in show or 'business' in show %}<p style="font-size:1.1rem"><b>Обща цена: {{ n(total) }} € без ДДС</b>, {{ n(total * (1 + company().vat / 100)) }} € с ДДС</p>{% endif %}
 {% if 'business' in show %}
 <h3>Бизнес план за {{ v.years }} години</h3>

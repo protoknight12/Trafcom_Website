@@ -71,7 +71,7 @@ FIELDS = {
 CHOSEN = {'panel': 'panel', 'inverter': 'inverter', 'battery_model': 'battery'}                       # field: kind in the catalogue
 WHOLE = {'batteries', 'string', 'days', 'shift_from', 'shift_to', 'years', 'loan_years', 'inverter_life', 'battery_life'}
 SHOW = {'yield': 'Производство и сравнение на монтажа', 'battery': 'Работа на батерията', 'equipment': 'Материали и труд (без цени)', 'parts': 'Детайли на конструкцията и чертежи на таблата', 'prices': 'Цена на всеки ред',
-        'total': 'Обща цена', 'business': 'Бизнес план'}
+        'compare': 'Сравнение на двете сгради', 'total': 'Обща цена', 'business': 'Бизнес план'}
 MOUNTS = {'flush': 'легнали върху покрива', 'south': 'на юг, постоянен ъгъл', 'adjust': 'на юг, два ъгъла'}
 SIZES = 0, 1, 2, 3, 4, 6                       # batteries compared, times 50 kWh when one is smaller
 LEVELS = 20                                    # steps of charge in the battery's day
@@ -145,11 +145,12 @@ def layout(plans, v, mount=None):
     want = max(1, round(v['kwp'] / kw))
     fields = [f for f in plans[v['p']['size']] if v['where'] in ('all', f['building']) and f['mount'] in ('flush', mount)]
     roofs = dict.fromkeys(f['roof'] for f in fields)
+    falling = {id(f): sorted(f[key], reverse=True) for f in fields}              # sorted once: joining sorted lists is quick
     mixes = []
     for mix in itertools.product(*[[None] + [f for f in fields if f['roof'] == r] for r in roofs]):
         mix = [f for f in mix if f]
         if mix:
-            best = heapq.nlargest(want, itertools.chain.from_iterable(f[key] for f in mix)) if len(mix) > 1 else sorted(mix[0][key], reverse=True)[:want]
+            best = sorted(itertools.chain.from_iterable(falling[id(f)] for f in mix), reverse=True)[:want]
             mixes.append((len(best), sum(best), len(mix), mix))
     full = max(m[0] for m in mixes)
     most = max(m[1] for m in mixes if m[0] == full)
@@ -422,22 +423,63 @@ def finance(v, rows, made, without, with_):
             'npv': sum(c / (1 + v['discount'] / 100) ** k for k, c in enumerate(cash)), 'lcoe': spent / energy if energy else None, 'profit': total, 'years': years}
 
 
+def one_year(made, v, size, power):
+    """The year with a battery whose reserve only waits for an outage; what an avoided outage is worth counts as saved."""
+    year = flows(made, v, size * (1 - v['spare'] / 100), power)
+    year['backup'] = backup(made, v, size, power)
+    year['cycles'] = year['charged'] / size if size else 0
+    year['saved'] += year['backup']['worth'] if year['backup'] else 0
+    return year
+
+
+def by_month(lay):
+    """kWh of the whole field in each month."""
+    return [sum(f['months'][lay['key']][m] * sum(f[lay['key']][i] for i in on) * lay['kw'] for f, on in lay['parts']) for m in range(12)]
+
+
+def others(v):
+    """The inputs for a variant next to the chosen one: a quantity typed for the chosen one says nothing about it, but a row that was taken out (0) stays out."""
+    return {**v, 'rows': {k: {f: x for f, x in r.items() if f == 'cost' or not x} for k, r in v['rows'].items()}}
+
+
+PARTS = {'Панели и конструкция': 'roof', 'Инвертори и батерии': 'machines', 'Труд': 'work'}      # groups of COSTS shown on their own in the comparison
+
+
+def compare(site, plans, v, catalog=CATALOG):
+    """The buildings side by side with the same prices, consumption, inverter model and battery: each with the wanted power, then every roof as full as it gets."""
+    out = []
+    for full in (False, True):
+        for where in ('road', 'river', 'all') if full else ('road', 'river'):
+            w = {**others(v), 'where': where}
+            lay = layout(plans, {**chosen(w, catalog), 'kwp': 1e6 if full else v['kwp']})
+            w = chosen({**w, 'kwp': lay['n'] * lay['kw']}, catalog)                    # as many inverters as the modules that fit need
+            made = production(lay)
+            without, with_ = one_year(made, w, 0, 0), one_year(made, w, w['battery'], w['power'])
+            rows, houses = equipment(site, lay, w), [b for k, b in site['buildings'].items() if where in ('all', k)]
+            money, clear = finance(w, rows, lay['kwh'], without, with_), layout(plans, {**chosen(w, catalog), 'cut': 'yes'})
+            sums = dict.fromkeys((*PARTS.values(), 'rest'), 0)
+            for r in rows:
+                sums[PARTS.get(r['group'], 'rest')] += r['sum']
+            sides = {}
+            for f, on in lay['parts']:
+                sides[f['roof']] = {'roof': f['roof'], 'n': len(on), 'mount': f['mount'], 'tilt': f['tilt']}
+            out.append({'where': where, 'full': full, 'n': lay['n'], 'want': lay['want'], 'kwp': lay['n'] * lay['kw'], 'kwh': lay['kwh'], 'per': lay['kwh'] / lay['n'] / lay['kw'],
+                        'area': sum((b['x'][1] - b['x'][0]) * (b['z'][1] - b['z'][0]) / math.cos(math.radians(b['tilt'])) for b in houses),
+                        'taken': lay['n'] * math.prod(site['panels'][v['p']['size']]), 'trees': 1 - lay['kwh'] / clear['kwh'] if v['cut'] == 'no' else 0,
+                        'months': by_month(lay), 'sides': list(sides.values()), 'inverters': w['inverters'] + (w['batteries'] if w['inside'] else 0), 'year': with_, 'sums': sums, 'money': money})
+    for full in (False, True):                                               # the most profit over the period among the variants of the same kind
+        max((c for c in out if c['full'] == full), key=lambda c: c['money']['npv'])['best'] = True
+    return out
+
+
 def build(site, plans, v, catalog=CATALOG):
     """Everything for clean inputs `v`."""
     v = chosen(v, catalog)
     lay = layout(plans, v)
     made = production(lay)
-
-    def run(size, power):
-        """The year with a battery whose reserve only waits for an outage; what an avoided outage is worth counts as saved."""
-        year = flows(made, v, size * (1 - v['spare'] / 100), power)
-        year['backup'] = backup(made, v, size, power)
-        year['cycles'] = year['charged'] / size if size else 0
-        year['saved'] += year['backup']['worth'] if year['backup'] else 0
-        return year
+    run = lambda size, power: one_year(made, v, size, power)
     without, with_ = run(0, 0), run(v['battery'], v['power'])
-    rows = equipment(site, lay, v)
-    calc = {**v, 'rows': {k: {'cost': r['cost']} for k, r in v['rows'].items() if 'cost' in r}}      # quantities typed for the chosen variant say nothing about the others
+    rows, calc = equipment(site, lay, v), others(v)
     mounts = []
     for m in MOUNTS:
         other = lay if m == v['mount'] else layout(plans, v, m)
@@ -454,8 +496,8 @@ def build(site, plans, v, catalog=CATALOG):
                       **{k: finance(w, equipment(site, lay, w), lay['kwh'], without, year)[k] for k in ('capex', 'payback', 'npv')}})
     top = max(sizes, key=lambda s: s['npv'])
     top['best'] = True
-    months = [sum(f['months'][lay['key']][m] * sum(f[lay['key']][i] for i in on) * lay['kw'] for f, on in lay['parts']) for m in range(12)]
+    months = by_month(lay)
     parts = solar_parts.frames(site, lay, v)
     weak = [f'{name}: {value:.1f} при допустими {limit:.1f} {unit}. Конструкцията трябва да се усили.' for name, value, limit, unit in parts['checks'] if value > limit]
-    return {'v': v, 'warnings': warnings(v) + weak, 'frames': parts, 'boards': solar_parts.boards(lay, v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'],
+    return {'v': v, 'warnings': warnings(v) + weak, 'frames': parts, 'boards': solar_parts.boards(lay, v), 'layout': lay, 'months': months, 'rows': rows, 'without': without, 'with': with_, 'mounts': mounts, 'sizes': sizes, 'best_size': top['size'], 'compare': compare(site, plans, v, catalog),
             'finance': finance(v, rows, lay['kwh'], without, with_)}
