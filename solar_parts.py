@@ -1,4 +1,4 @@
-"""The mounting frames of ВЕЛЕВ as sheet metal parts of our own (laser + press brake) with what they cost us, and the electrical boards with what is
+"""The mounting frames of ВЕЛЕВ, aluminium and stainless steel only: a ready made system or sheet metal parts of our own (laser + press brake) with what they cost us, and the electrical boards with what is
 in them. Flask-free; solar_plan.py puts the sums in its list, templates/partials/velev_parts.html draws both.
 
 A preliminary design: the loads are inputs, the roof and its purlins are not measured yet. Dimensions in millimetres."""
@@ -6,49 +6,55 @@ import math
 
 from bending import timing
 
-RADIUS, K = 1.0, 0.42                          # inner bend radius in thicknesses, neutral axis
-SPEED = {2: 25.0, 3: 12.0}                     # laser on galvanised sheet, m/min (3 mm is assumed)
-STEEL = 'S250GD+Z275'
-FY = 250.0                                     # MPa
+K = 0.42                                       # neutral axis
+ALU, INOX = 'EN AW-5754 H22', '1.4301 (A2)'    # sheet that takes the bends (6082 T6 cracks); stainless for the clamps
+SHEET = {ALU: {'kg': 2.67e-6, 'radius': 1.5, 'price': 'alu', 'speed': {3: 15.0, 4: 10.0}},       # kg/mm3, inner bend radius in thicknesses, input with the price, laser m/min (assumed)
+         INOX: {'kg': 7.9e-6, 'radius': 1.0, 'price': 'inox', 'speed': {3: 12.0}}}
+F0, E = 130.0 / 1.1, 70000.0                   # MPa: yield strength of ALU over the partial factor of EN 1999-1-1, elasticity
+READY = 'Къса релса 60 mm за ламарина, L 385 mm, алуминий 6005-T5 с EPDM', 'Enerack ERK-TRB-D13 или равностойна (K2 MiniRail MK2, AR2 MR13)'
 PULL = 0.5                                     # kN one 6.3 mm screw holds in the sheeting (assumed until the roof is seen)
-RAIL, LEG, FOOT, HAT = (50, 50, 50), (30, 45, 30), (50, 50, 50), (30, 40, 40, 40, 30)
+RAIL, LEG, FOOT, HAT = (50, 50, 50), (30, 40, 30), (50, 50, 50), (30, 40, 40, 40, 30)      # the leg goes inside the rail and the foot (4 mm: 42 free)
 AT, SPREAD = 0.42, 0.28                        # legs from the middle of the module: share of its short side / of its long side
 
 
 # ---- sheet metal ----
-def part(name, t, outs, dirs, length, q, holes=()):
+def part(name, t, outs, dirs, length, q, holes=(), mat=ALU):
     """One part: `outs` = outside dimensions of its flanges, `dirs` = u / d for every bend of 90 degrees, holes = (flange, from its first outside
     corner, along the length, diameter or (across, along)). `flat` has the shape _flashing_dxf() in app.py writes."""
-    loss = 2 * (RADIUS * t + t) - math.pi / 2 * (RADIUS + K) * t if dirs else 0
+    radius = SHEET[mat]['radius']
+    loss = 2 * (radius * t + t) - math.pi / 2 * (radius + K) * t if dirs else 0
     width = sum(outs) - loss * len(dirs)
     start = [sum(outs[:j]) - loss * j for j in range(len(outs))]
     cut = [{'kind': 'rect', 'cx': start[j] + u, 'cy': y, 'w': d[0], 'h': d[1]} if isinstance(d, tuple) else {'kind': 'circle', 'cx': start[j] + u, 'cy': y, 'd': d}
            for j, u, y, d in holes]
     lines = [start[j + 1] + loss / 2 for j in range(len(dirs))]
     around = 2 * (width + length) + sum(2 * (h['w'] + h['h']) if h['kind'] == 'rect' else math.pi * h['d'] for h in cut)
-    return {'name': name, 't': t, 'outs': outs, 'length': length, 'width': width, 'q': q, 'bends': len(dirs), 'kg': (width * length) * t * 7.85e-6, 'cut': around / 1000, 'pierce': 1 + len(cut),
+    return {'name': name, 'mat': mat, 't': t, 'outs': outs, 'length': length, 'width': width, 'q': q, 'bends': len(dirs), 'kg': (width * length) * t * SHEET[mat]['kg'], 'cut': around / 1000, 'pierce': 1 + len(cut),
             'flat': {'length': length, 'contour': [(0, 0), (width, 0), (width, length), (0, length)], 'holes': cut,
-                     'bends': [{'line': x, 'line_end': x, 'dir': {'u': 'up', 'd': 'down'}[d], 'angle': 90, 'radius': RADIUS * t, 'y0': 0, 'y1': length} for x, d in zip(lines, dirs)]}}
+                     'bends': [{'line': x, 'line_end': x, 'dir': {'u': 'up', 'd': 'down'}[d], 'angle': 90, 'radius': radius * t, 'y0': 0, 'y1': length} for x, d in zip(lines, dirs)]}}
 
 
 def price(p, v):
     """Our cost of one part: sheet with the waste, laser (30 % on top of the cutting for moves and loading), press brake with a share of its setting."""
     bend = timing.estimate(p['bends'], 0, 0)
-    p['sheet'] = p['kg'] * (1 + v['waste'] / 100) * v['steel']
-    p['laser'] = (p['cut'] / SPEED[p['t']] * 1.3 + p['pierce'] * 0.5 / 60) * v['laser'] / 60
+    p['sheet'] = p['kg'] * (1 + v['waste'] / 100) * v[SHEET[p['mat']]['price']]
+    p['laser'] = (p['cut'] / SHEET[p['mat']]['speed'][p['t']] * 1.3 + p['pierce'] * 0.5 / 60) * v['laser'] / 60
     p['brake'] = (bend['per_part_min'] + bend['batch_setup_min'] / p['q']) * v['brake'] / 60
     p['cost'] = p['sheet'] + p['laser'] + p['brake']
     return p
 
 
 def channel(outs, t):
-    """(area, smallest radius of gyration, resistance moment for loads on the web) of a U profile, thin walls."""
+    """(area, smallest radius of gyration, resistance moment and second moment for loads on the web) of a U profile, thin walls. The first and the
+    third are reduced for local buckling of the free flanges (EN 1999-1-1, 6.1.5, class B without welds)."""
     a, b = outs[0] - t / 2, outs[1] - t
     area = (2 * a + b) * t
     e = 2 * a * t * a / 2 / area                                             # centre of gravity from the web
     across = 2 * (t * a ** 3 / 12 + a * t * (a / 2 - e) ** 2) + b * t * e ** 2      # bending that opens or closes the flanges' ends
     along = t * b ** 3 / 12 + 2 * a * t * (b / 2) ** 2
-    return area, math.sqrt(min(across, along) / area), across / (a - e)
+    slim = (outs[0] - t) / t / math.sqrt(250 / 130)
+    whole = min(1, 9 / slim - 20 / slim ** 2) if slim > 5 else 1
+    return area * whole, math.sqrt(min(across, along) / area), across / (a - e) * whole, across
 
 
 def runs(at, size, down, az):
@@ -61,20 +67,33 @@ def runs(at, size, down, az):
 
 
 def frames(site, lay, v):
-    """{parts, screws, bolts, cost, kg, checks: [(what, value, limit, unit)]} for all modules of the layout."""
+    """{ready, parts, screws, bolts, cost, kg, checks: [(what, value, limit, unit)]} for all modules of the layout. The ready system is only for modules lying
+    on the sheeting: the ready triangles need a roof that falls to the south, here every leg of a module has its own height, so those frames are our own parts."""
+    ready = {}
     parts, screws, bolts, checks, side = [], 0, 0, [], None
     long, short = site['panels'][v['p']['size']]
     snow, wind, dead = 0.8 * v['snow'], v['wind'], 0.16                      # kN/m2: snow on the slope, peak wind pressure, module with its frame
     for f, on in lay['parts']:
         n, at, b, t = len(on), [f['at'][i] for i in on], site['buildings'][f['building']], math.radians(max(f['tilt']))
         lift = (1.5 * wind * (1.0 if f['mount'] == 'flush' else 1.5) - 0.9 * dead) * long * short / 4         # kN on one of the four fixings
+        if f['mount'] == 'flush' and v['frame'] == 'ready':
+            rows = runs(at, f['size'], f['down'], site['az'])
+            middle, end = 2 * (n - rows), 4 * rows                           # two neighbours share a rail and its clamp
+            each = min(8, max(4, 2 * math.ceil(2 * lift / PULL / 2 - 1e-9)))
+            checks.append((f"Изтръгване на една къса релса, {each} винта", 2 * lift, each * PULL, 'kN'))
+            for name, code, q, one in ((*READY, middle + end, v['minirail']), ('Средна скоба, алуминий, с болт M8 A2', 'за рамка 30-40 mm', middle, v['clamp_price']),
+                                       ('Крайна скоба, алуминий, с болт M8 A2', 'за рамка 30-35 mm', end, v['clamp_price'])):
+                if q:
+                    ready[name] = {'name': name, 'code': code, 'cost': one, 'q': q + (ready[name]['q'] if name in ready else 0)}
+            screws += (middle + end) * each
+            continue
         each = max(2, 2 * math.ceil(lift / PULL / 2 - 1e-9))
         checks.append((f"Изтръгване на едно закрепване, {each} винта", lift, each * PULL, 'kN'))
         if f['mount'] == 'flush':
             rows, bar = runs(at, f['size'], f['down'], site['az']), short * 1000 + 20
             hole = [(j, 15, y, 7) for j in (0, 4) for y in [bar * (i + 0.5) / each for i in range(each)]]
-            parts += [part('Омега релса', 2, HAT, 'uddu', bar, 2 * n, hole + [(2, 20, 10, (9, 14)), (2, 20, bar - 10, (9, 14))]),
-                      part('Средна скоба', 3, (60,), '', 50, 2 * (n - rows), [(0, 30, 25, 9)]), part('Крайна скоба', 3, (20, 35, 25), 'ud', 50, 4 * rows, [(0, 10, 25, 9)])]
+            parts += [part('Омега релса', 3, HAT, 'uddu', bar, 2 * n, hole + [(2, 20, 10, (9, 14)), (2, 20, bar - 10, (9, 14))]),
+                      part('Средна скоба', 3, (60,), '', 50, 2 * (n - rows), [(0, 30, 25, 9)], INOX), part('Крайна скоба', 3, (20, 35, 25), 'ud', 50, 4 * rows, [(0, 10, 25, 9)], INOX)]
             screws, bolts = screws + 4 * n * each, bolts + 2 * (n + rows)
             continue
         # the heights of the four legs above the roof are the same for every module of the field: its plane and the roof's plane are both flat
@@ -88,10 +107,10 @@ def frames(site, lay, v):
         span, bar, foot = 2 * AT * short * 1000 * math.cos(t), short * 1000 + 50, 90 + 60 * math.ceil(each / 4)
         near = bar * (0.5 - AT * short * 1000 / bar), bar * (0.5 + AT * short * 1000 / bar)
         grip = [(j, 22, p, (9, 20)) for j in (0, 2) for p in near]
-        parts.append(part('Носач под панела', 2, RAIL, 'uu', bar, 2 * n, grip + [(1, 25, 12, (9, 18)), (1, 25, bar - 12, (9, 18))]))
+        parts.append(part('Носач под панела', 4, RAIL, 'uu', bar, 2 * n, grip + [(1, 25, 12, (9, 18)), (1, 25, bar - 12, (9, 18))]))
         for (u, w), h in above.items():
             size = max(60, 5 * round((h - 45) / 5))                          # from the foot to the rail; the slot takes up an uneven roof
-            parts.append(part('Предна стойка' if u > 0 else 'Задна стойка', 2, LEG, 'uu', size, n, [(j, 15, p, (9, 25)) for j in (0, 2) for p in (20, size - 20)]))
+            parts.append(part('Предна стойка' if u > 0 else 'Задна стойка', 3, LEG, 'uu', size, n, [(j, 15, p, (9, 25)) for j in (0, 2) for p in (20, size - 20)]))
         side = side or {'front': above[AT, SPREAD], 'rear': above[-AT, SPREAD], 'span': span, 'rail': bar, 'foot': foot, 'tilt': max(f['tilt'])}
         rise = [(above[-AT, w] - above[AT, w]) / span for w in (SPREAD, -SPREAD)]
         more, tie = [], span + 80
@@ -102,21 +121,22 @@ def frames(site, lay, v):
             more = [40 + slant * math.cos(low) - math.sqrt(max(0, tall ** 2 - head ** 2))]
         feet = 4 + 2 * len(more)
         spots = [(1, 25 + i * 12 * (each > 2), p, 7) for i in ((-1, 1) if each > 2 else (0,)) for k in range(math.ceil(each / 4)) for p in (15 + 30 * k, foot - 15 - 30 * k)]
-        parts += [part('Пета', 3, FOOT, 'uu', foot, feet * n, [(j, 30, foot / 2, 9) for j in (0, 2)] + spots[:each]),
-                  part('Долна връзка', 2, (40, 40), 'u', tie, 2 * n, [(0, 20, p, 9) for p in (40, tie - 40, *more) if 10 < p < tie - 10]),
-                  part('Диагонал', 2, (30, 30), 'u', math.hypot(2 * SPREAD * long * 1000, max(above.values()) - 90) + 40, n, [(0, 15, 15, 9)]),
-                  part('Крайна скоба', 3, (20, 35, 25), 'ud', 50, 4 * n, [(0, 10, 25, 9)])]
+        parts += [part('Пета', 4, FOOT, 'uu', foot, feet * n, [(j, 30, foot / 2, 9) for j in (0, 2)] + spots[:each]),
+                  part('Долна връзка', 3, (40, 40), 'u', tie, 2 * n, [(0, 20, p, 9) for p in (40, tie - 40, *more) if 10 < p < tie - 10]),
+                  part('Диагонал', 3, (30, 30), 'u', math.hypot(2 * SPREAD * long * 1000, max(above.values()) - 90) + 40, n, [(0, 15, 15, 9)]),
+                  part('Крайна скоба', 3, (20, 35, 25), 'ud', 50, 4 * n, [(0, 10, 25, 9)], INOX)]
         parts[-2]['flat']['holes'].append({**parts[-2]['flat']['holes'][0], 'cy': parts[-2]['length'] - 15})
         parts[-2]['pierce'] += 1
         screws, bolts = screws + feet * n * each, bolts + n * (8 + 4 + 4 + 2 + 2 * len(more))
         load = (1.35 * dead + 1.5 * snow * math.cos(t)) * math.cos(t) + 0.9 * wind            # kN/m2 square to the module
         line = load * long / 2                                               # kN/m on one of its two rails
-        _, _, moment = channel(RAIL, 2)
-        area, turn, _ = channel(LEG, 2)
-        slim = max(above.values()) / turn / (93.9 * math.sqrt(235 / FY))
-        phi = 0.5 * (1 + 0.49 * (slim - 0.2) + slim ** 2)
-        checks += [('Огъване на носача', line * (2 * AT * short) ** 2 / 8 * 1e6 / moment, FY, 'MPa'),
-                   ('Натиск в най-дългата стойка', line * short / 2, min(1, 1 / (phi + math.sqrt(max(0, phi ** 2 - slim ** 2)))) * area * FY / 1000, 'kN')]
+        _, _, moment, second = channel(RAIL, 4)
+        area, turn, *_ = channel(LEG, 3)
+        reach = 2 * AT * short * 1000                                        # mm between the legs along the rail
+        slim = max(above.values()) / turn / math.pi * math.sqrt(130 / E)
+        phi = 0.5 * (1 + 0.32 * slim + slim ** 2)                            # buckling class B
+        checks += [('Огъване на носача', line * reach ** 2 / 8 / moment, F0, 'MPa'), ('Провисване на носача', 5 / 384 * line / 1.4 * reach ** 4 / E / second, reach / 200, 'mm'),
+                   ('Натиск в най-дългата стойка', line * short / 2, min(1, 1 / (phi + math.sqrt(max(0, phi ** 2 - slim ** 2)))) * area * F0 / 1000, 'kN')]
     same = {}
     for p in parts:                                                          # both slopes use many parts of the same size
         if p['q']:
@@ -126,7 +146,8 @@ def frames(site, lay, v):
     worst = {}
     for c in checks:
         worst[c[0]] = max(worst.get(c[0], c), c, key=lambda q: q[1] / q[2])
-    return {'parts': out, 'side': side, 'screws': screws, 'bolts': bolts, 'cost': sum(p['cost'] * p['q'] for p in out), 'kg': sum(p['kg'] * p['q'] for p in out),
+    bought = sum(x['cost'] * x['q'] for x in ready.values())
+    return {'ready': list(ready.values()), 'bought': bought, 'parts': out, 'side': side, 'screws': screws, 'bolts': bolts, 'cost': bought + sum(p['cost'] * p['q'] for p in out), 'kg': sum(p['kg'] * p['q'] for p in out),
             **{k: sum(p[k] * p['q'] for p in out) for k in ('sheet', 'laser', 'brake')}, 'checks': list(worst.values())}
 
 

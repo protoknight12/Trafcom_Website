@@ -186,7 +186,8 @@ def test_the_models_of_the_price_list():
 
 def test_the_parts_of_the_frames_and_the_boards():
     for mount in solar_plan.MOUNTS:
-        v, r = plan(mount=mount)
+        v, r = plan(mount=mount, frame='own')
+        assert not r['frames']['ready'] and {p['mat'] for p in r['frames']['parts']} == {solar_parts.ALU, solar_parts.INOX}
         f, rows = r['frames'], {x['key']: x for x in r['rows']}
         n = r['layout']['n']
         assert abs(rows['frame']['own'] - f['cost']) < n * 0.01 and rows['hook']['q'] == f['screws'] >= 8 * n and all(value <= limit for _, value, limit, _ in f['checks'])
@@ -206,8 +207,20 @@ def test_the_parts_of_the_frames_and_the_boards():
     assert any('Огъване' in w for w in plan(snow=6)[1]['warnings'])
     whole = {b['key'] for b in plan(battery_model='whole')[1]['boards']}
     assert 'dc_battery' not in whole and 'ac_backup' in whole and 'ac_backup' not in {b['key'] for b in plan(batteries=0)[1]['boards']}
-    p = solar_parts.part('U', 2, (50, 50, 50), 'uu', 100, 1)
+    p = solar_parts.part('U', 2, (50, 50, 50), 'uu', 100, 1, mat=solar_parts.INOX)
     assert abs(p['width'] - (150 - 2 * (8 - math.pi / 2 * 2.84))) < 1e-9
+
+
+def test_the_ready_frames():
+    v, r = plan(mount='flush')
+    f, rows, n = r['frames'], {x['key']: x for x in r['rows']}, r['layout']['n']
+    rail, middle, end = (x['q'] for x in f['ready'])
+    assert not f['parts'] and rail == middle + end and middle / 2 + end / 4 == n and end % 4 == 0       # a module is held at four points, neighbours share
+    assert f['screws'] == rows['hook']['q'] == 4 * rail and 'clamp' not in rows and all(value <= limit for _, value, limit, _ in f['checks'])
+    assert abs(f['cost'] - rail * (v['minirail'] + v['clamp_price'])) < 0.01 and abs(rows['frame']['own'] - f['cost']) < n * 0.01
+    assert 'готови' in rows['frame']['name'] and any('къса релса' in w for w in plan(mount='flush', wind=3)[1]['warnings'])
+    assert not plan(mount='south')[1]['frames']['ready']                     # the ready triangles do not fit a roof that falls to the side
+    assert not any('цинкован' in x['name'] for x in r['rows'] if x['key'] in ('frame', 'hook', 'shelter'))
 
 
 def test_the_boards_take_the_prices_of_the_shop():
@@ -298,13 +311,13 @@ def test_who_sees_what():
     assert 'Изометричен изглед' in paper and 'Изглед отгоре' in paper
     assert 'Производство' in seen['html'] and 'Хибриден инвертор' in seen['html'] and 'kwh' not in seen['fields'][0]
     for text in (seen['html'], page, paper):
-        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'shop.semo.bg', 'Анализатор Z', 'ES200158', 'приета цена', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
+        assert not any(word in text for word in ('Наш разход', 'Надценка', 'Ед. цена', 'Обща цена', 'Инвестиция, €', 'Изплащане', '<input type="number"', 'data-field', '4321', '4 321', 'Артикул У', 'shop.semo.bg', 'Анализатор Z', 'ES200158', 'Наша цена', 'приета цена', 'не пасват', 'Себест', 'Абкант, €', 'Наш', 'parts.zip'))
     assert all('Главно AC табло' in text and 'Носач под панела' in text and 'Сградата до реката' in text and 'Извод при' not in text for text in (seen['html'], paper))
     assert client.get('/admin/velev/parts.zip').headers.get('Content-Type') != 'application/zip'
     with zipfile.ZipFile(io.BytesIO(browser('boss').get('/admin/velev/parts.zip').data)) as z:
         rail = next(k for k in z.namelist() if 'Носач' in k)
         drawing = ezdxf.read(io.StringIO(z.read(rail).decode('utf-8'))).modelspace()
-        assert sum(e.dxf.layer == 'BEND_UP_90_R2' for e in drawing) == 2 and sum(e.dxf.layer == 'CUT' for e in drawing) == 7
+        assert sum(e.dxf.layer == 'BEND_UP_90_R6' for e in drawing) == 2 and sum(e.dxf.layer == 'CUT' for e in drawing) == 7
         assert len(z.read('spisak.csv').decode('utf-8-sig').splitlines()) == len(z.namelist())
     client.post('/admin/velev/plan', json={**body, 'show': list(solar_plan.SHOW)})
     assert client.get('/velev/plan').get_json() == seen                       # and the client changed nothing

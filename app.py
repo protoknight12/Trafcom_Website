@@ -10432,7 +10432,7 @@ def _velev_result(v, show, edit=False, table='vc-table'):
     groups = {}
     for row in r['rows']:
         groups.setdefault(row['group'], []).append(row)
-    return r, render_template('partials/velev_result.html', r=r, show=show, edit=edit, table=table, groups=groups.items(), steel=solar_parts.STEEL, others=_velev_catalog()[1] if edit else [],
+    return r, render_template('partials/velev_result.html', r=r, show=show, edit=edit, table=table, groups=groups.items(), others=_velev_catalog()[1] if edit else [],
                               roofs={x['id']: x['name'] for x in _velev()['roofs']})
 
 
@@ -10489,8 +10489,8 @@ def admin_velev_parts():
     buf, rows = io.BytesIO(), ['Детайл;Име;Материал;Дебелина mm;Дължина mm;Ширина mm;Огъвки;Брой;kg/бр;Себестойност €/бр']
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
         for p in _velev_built(_velev_saved()['inputs'])['frames']['parts']:
-            z.writestr(f"{p['mark']} {p['name']} {p['t']}mm {p['q']}br.dxf", _flashing_dxf(p['flat']).getvalue())
-            rows.append(f"{p['mark']};{p['name']};{solar_parts.STEEL};{p['t']};{p['length']:.1f};{p['width']:.1f};{p['bends']};{p['q']};{p['kg']:.3f};{p['cost']:.2f}".replace('.', ','))
+            z.writestr(f"{p['mark']} {p['name']} {'ALU' if p['mat'] == solar_parts.ALU else 'INOX'} {p['t']}mm {p['q']}br.dxf", _flashing_dxf(p['flat']).getvalue())
+            rows.append(f"{p['mark']};{p['name']};{p['mat']};{p['t']};{p['length']:.1f};{p['width']:.1f};{p['bends']};{p['q']};{p['kg']:.3f};{p['cost']:.2f}".replace('.', ','))
         z.writestr('spisak.csv', '\ufeff' + '\r\n'.join(rows))
     buf.seek(0)
     return send_file(buf, mimetype='application/zip', as_attachment=True, download_name='velev_konstrukcia.zip')
