@@ -13,7 +13,7 @@ model, all free September hours with NASA POWER's cloud cover 1.00, one day off 
 import math
 from functools import lru_cache
 
-W, D, H, RISE, HALL_AZ = 56.0, 12.0, 5.0, 1.2, 307.0
+W, D, H, RISE, HALL_AZ = 56.0, 12.0, 5.0, 1.6, 307.0  # RISE (14.9 deg) fitted to 110 clear 10-minute readings of September - December 2026, not measured
 ALTITUDE_KM = 0.55                       # of the site above the sea
 TILT = math.atan2(RISE, D / 2)
 SKY_VIEW = 0.93                          # part of the diffuse sky left free by the mountains around

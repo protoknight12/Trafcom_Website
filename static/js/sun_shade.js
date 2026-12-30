@@ -2,7 +2,7 @@
 // the same. Everything is in the hall's metres (X along the ridge, Y up, Z towards the front); slope 0 = back (south-west), 1 = front.
 import * as THREE from 'three';
 
-export const RISE = 1.2, HALL_AZ = 307;                        // ridge above the eave; compass direction of the hall's +X (satellite picture, 2026-12-22)
+export const RISE = 1.6, HALL_AZ = 307;                        // ridge above the eave (fitted to the inverters' log, see solar.py); compass direction of the hall's +X (satellite picture, 2026-12-22)
 
 export function sunVector(az, alt, x = HALL_AZ) {              // unit vector towards the sun; x = compass direction of +X (default: the hall's)
     const a = (az - x) * Math.PI / 180, h = alt * Math.PI / 180;
