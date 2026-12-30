@@ -146,8 +146,11 @@ class Site:
         beam, diffuse = solar.irradiance(sun, day_of_year, cloud, open_, self.normals, self.az)
         if not diffuse:
             return {}
-        irr = diffuse + np.array(beam)[self.roof_of] * self.light(round(sun['azimuth'] / 2) * 2, round(sun['altitude'] / 2) * 2)
-        watts = self.data['module']['watt'] * irr / 1000 * (1 + solar.TEMP_COEFF * (air_temp + 0.03 * irr - 25)) * self.data['system']
+        direct = np.array(beam)[self.roof_of] * self.light(round(sun['azimuth'] / 2) * 2, round(sun['altitude'] / 2) * 2)
+        irr = diffuse + direct
+        # measured / modelled: one number for the sky's light, and by the sun's direction for the direct light where a log was there to learn it from
+        gain = self.data['system'] * diffuse + direct * (np.interp(sun['azimuth'], *zip(*self.data['learned'])) if 'learned' in self.data else self.data['system'])
+        watts = self.data['module']['watt'] * gain / 1000 * (1 + solar.TEMP_COEFF * (air_temp + 0.03 * irr - 25))
         total = np.bincount(self.strings, watts)
         return {(0, s): float(total[s]) for s in sorted(set(self.strings))}
 

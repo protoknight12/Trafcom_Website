@@ -78,7 +78,7 @@ def test_power_physics():
     behind = total(open_=0)
     assert 0 < behind[0] < 0.25 * clear[0] and behind[0] == pytest.approx(behind[1])       # only diffuse light, the same on both slopes
     assert total(temp=30)[0] < clear[0] and total({'azimuth': 175, 'altitude': -1}) == [0, 0]
-    assert solar.sun_open(180, -1) == 0 and solar.sun_open(180, 3) == 0.5 and solar.sun_open(120, 1) == solar.sun_open(200, 9) == 1
+    assert solar.sun_open(180, -1) == 0 and solar.sun_open(180, 3.5) == 0.5 and solar.sun_open(120, 1) == solar.sun_open(165, 2) == 0 and solar.sun_open(120, 4) == solar.sun_open(200, 9) == 1
     # the cap shades its neighbours when the low sun stands behind it, not at noon; a block next to the hall can shade too
     near = ((0, 3, 13, 1, 575.0), (0, 3, 14, 1, 575.0))
     low = {'azimuth': 307, 'altitude': 5}                                # along the ridge, from the far gable
@@ -228,3 +228,9 @@ def test_year_is_plausible(roof):
     h = appmod._solar_history()
     assert h['first'] == '2025-01-01' and len(h['typical']) == 12 and all(len(t['cloud']) == 8 for t in h['typical'])
     assert all(d is None or (0 <= d[0] <= 100 and -30 < d[1] < 45) for d in h['days'])
+
+
+def test_high_clouds_let_the_sun_through():
+    """met.no's total counts thin cirrus like a grey sky (30 December 2026: 60 % "clouds", all of them high, full sun)."""
+    d = lambda low, medium, high: appmod._sun_cloud({'cloud_area_fraction': 99, 'cloud_area_fraction_low': low, 'cloud_area_fraction_medium': medium, 'cloud_area_fraction_high': high})
+    assert d(0, 0, 60) == pytest.approx(18) and d(100, 0, 0) == 100 and d(50, 50, 0) == 75 and appmod._sun_cloud({'cloud_area_fraction': 40}) == 40

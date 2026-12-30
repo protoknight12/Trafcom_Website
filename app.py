@@ -31359,7 +31359,7 @@ def admin_hvac():
                            ranges={'heat': hvac.HEAT_RANGE, 'cool': hvac.COOL_RANGE}, active_page='admin_hvac')
 
 
-HVAC_WEATHER_URL = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=42.9167&lon=24.2667'
+HVAC_WEATHER_URL = 'https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=42.9167&lon=24.2667'
 HVAC_WEATHER_UA = 'hvac-dashboard/1.0'   # met.no wants an identifying User-Agent; generic on purpose (public repo)
 HVAC_WEATHER_MIN_AGE = 1800              # seconds between fetches (met.no: respect Expires, never more often than needed)
 HVAC_WEATHER_RETRY = 600                 # after a failed fetch
@@ -31433,6 +31433,15 @@ def _hvac_weather_now():
     return _hvac_weather_summary(_hvac_weather['raw']) if _hvac_weather['raw'] else None
 
 
+def _sun_cloud(det):
+    """Cloud cover % as the panels feel it: the thin high clouds count 0.3 (fitted to the office's hours of June - December 2026)."""
+    layers = [det.get('cloud_area_fraction_' + k) for k in ('low', 'medium', 'high')]
+    if None in layers:
+        return det['cloud_area_fraction']
+    low, medium, high = (v / 100 for v in layers)
+    return 100 - 100 * (1 - low) * (1 - medium) * (1 - 0.3 * high)
+
+
 def _weather_store(raw, now=None):
     """Upserts the forecast's rows from the current hour on into WeatherHour; -> how many."""
     start = (now or time.time()) // 3600 * 3600
@@ -31443,7 +31452,7 @@ def _weather_store(raw, now=None):
         if ts < start or det.get('cloud_area_fraction') is None or det.get('air_temperature') is None:
             continue
         rain = next(((d[k].get('details') or {}).get('precipitation_amount', 0.0) / n for k, n in (('next_1_hours', 1), ('next_6_hours', 6)) if k in d), 0.0)
-        rows[ts] = (det['cloud_area_fraction'], det['air_temperature'], rain)
+        rows[ts] = (_sun_cloud(det), det['air_temperature'], rain)
     if not rows:
         return 0
     have = {r.ts: r for r in WeatherHour.query.filter(WeatherHour.ts >= start)}
@@ -34264,8 +34273,8 @@ def _solar_expected(setup, ts, cloud, temp):
     if sun['altitude'] <= 0:
         return {}
     if isinstance(setup, solar_site.Site):
-        return setup.power(sun, local.timetuple().tm_yday, cloud / 100, temp,
-                           solar.sun_open(sun['azimuth'], sun['altitude'] - _horizon_altitude(sun['azimuth'], 'office')))
+        over = sun['altitude'] - _horizon_altitude(sun['azimuth'], 'office')             # its log shows a sharp skyline, where the terrain model has it
+        return setup.power(sun, local.timetuple().tm_yday, cloud / 100, temp, min(1.0, max(0.0, over + 0.5)))
     return solar.power(setup[0], sun, local.timetuple().tm_yday, cloud / 100, temp,
                        solar.sun_open(sun['azimuth'], sun['altitude'] - _horizon_altitude(sun['azimuth'])), *setup[1:])
 

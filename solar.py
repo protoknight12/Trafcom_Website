@@ -6,7 +6,7 @@ Coordinates are the hall's metres like in static/js/sun_shade.js: X along the ri
 slope 0 = back (south-west), 1 = front. The module positions and the cap / chimney repeat that file's constants by hand
 (testing/test_solar_forecast.py compares them).
 
-Clear sky: Meinel's direct beam with height above sea level, Liu-Jordan diffuse. Clouds: Kasten-Czeplak, split into beam and diffuse by Erbs.
+Clear sky: Meinel's direct beam with height above sea level, Liu-Jordan diffuse, its part from around the sun by Hay-Davies. Clouds: Kasten-Czeplak, split into beam and diffuse by Erbs.
 Checked against the inverters' minute log of September - December 2026, hours with no snow and no full battery: clear hours 1.0-1.1 of the
 model, all free September hours with NASA POWER's cloud cover 1.00, one day off by ~23 % on average (the clouds).
 """
@@ -77,11 +77,11 @@ def lit_part(points, v, boxes):
 
 
 def sun_open(azimuth, over_skyline):
-    """0..1 of the direct sun left by the mountain; over_skyline = degrees between the sun and the skyline. On the south and west side the
-    beam fades over the last 6 degrees (all five sunny afternoons with an unfilled battery in the log show it - most likely trees on the ridge)."""
-    if over_skyline <= 0:
-        return 0.0
-    return min(1.0, over_skyline / 6) if azimuth >= 172 else 1.0
+    """0..1 of the hall's direct sun left by the mountain; over_skyline = degrees between the sun and the skyline of the terrain model. The real
+    skyline (trees, near ridges) is higher: measured in the inverters' log of September - December 2026, the sun comes over it 1-4 degrees later
+    in the morning, goes behind it 2-3 degrees earlier around noon in winter and fades over the last 6 degrees in the afternoon."""
+    low, width = (1, 3) if azimuth < 150 else (2, 1) if azimuth < 172 else (1, 5)
+    return min(1.0, max(0.0, (over_skyline - low) / width))
 
 
 def clear_sky(alt, day_of_year):
@@ -108,12 +108,13 @@ def irradiance(sun, day_of_year, cloud, open_=1.0, normals=NORMAL, az=HALL_AZ):
     else:
         fd = 0.165
     dhi = max(fd * ghi, ghi - beam * s)
-    direct = open_ * (ghi - dhi) / s
+    near = min(1.0, max(0.0, (ghi - dhi) / s / i0))                         # Hay-Davies: this part of the diffuse light comes from around the sun and is shaded with it
+    direct = open_ * (ghi - dhi + near * dhi) / s
     v, beams = sun_vector(sun['azimuth'], alt, az), []
     for n in normals:
         c = _dot(n, v)
         beams.append(direct * c * max(0.0, 1 - 0.05 * (1 / c - 1)) if c > 0.05 else 0.0)      # ASHRAE reflection loss at flat angles
-    return tuple(beams), dhi * SKY_VIEW
+    return tuple(beams), (1 - near) * dhi * SKY_VIEW
 
 
 @lru_cache(maxsize=8)
